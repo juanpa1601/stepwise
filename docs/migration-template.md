@@ -181,6 +181,7 @@ El primer proyecto frontend medido fue un proyecto Angular 18 con Karma (Windows
 
 1. **El `total` de `stepwise:test-runner` con runners que no son pytest ni unittest.**
    - **Desde `1.1.0`:** `run_tests.py` lee pytest, unittest y Karma. Con Karma, `Totals:` y `Failures:` salen llenos (con los saltados de `(skipped N)`), y las líneas salen sin códigos ANSI.
+   - **Desde `2.2.0`:** también salen llenos con `flutter test`, con Vitest (reporter por defecto) y con Playwright (reporter `list`), y en Windows el comando corre con la unidad en mayúscula y encuentra Git Bash desde `git`.
    - **Con cualquier otro runner:** da `Totals: not available (exit N)`, la nota `runner not recognized; last lines:` y las últimas líneas de la salida, sin códigos ANSI.
    - **Confirmado con Karma, hasta `1.0.0`:** salía así. Las últimas líneas traían el resumen, pero con códigos ANSI (`ESC` es el carácter 0x1B) y con las líneas de progreso que Karma reescribe con `ESC[1A ESC[2K`. Sin fallos:
      ```

@@ -1,0 +1,8 @@
+
+Running 2 tests using 1 worker
+
+  ok 1 [chromium] › tests\tmp-pw\ok.spec.ts:4:3 › tmp capture › passes (126ms)
+  -  2 [chromium] › tests\tmp-pw\ok.spec.ts:9:8 › tmp capture › is skipped
+
+  1 skipped
+  1 passed (5.9s)

@@ -1,0 +1,33 @@
+
+ RUN  v5.1.1 {ROOT}
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯
+Error: late boom
+ ❯ Timeout._onTimeout tests/tmp-capture/unhandled.test.ts:6:13
+      4|   it('passes but leaves an error', async () => {
+      5|     setTimeout(() => {
+      6|       throw new Error('late boom')
+       |             ^
+      7|     }, 0)
+      8|     await new Promise((resolve) => setTimeout(resolve, 20))
+ ❯ listOnTimeout node:internal/timers:685:17
+ ❯ process.processTimers node:internal/timers:618:7
+
+This error originated in "tests/tmp-capture/unhandled.test.ts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The last test to run before this error was "passes but leaves an error". This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+     Errors  1 error
+   Start at  13:19:22
+   Duration  909ms (environment 75%, setup 16%, tests 4%, transform 3%, worker 1%, import 1%)
+

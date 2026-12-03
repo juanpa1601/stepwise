@@ -14,14 +14,26 @@ whose ``git.exe`` comes first in the ``PATH`` (``<Git>\\cmd`` or ``<Git>\\mingw6
 working directory with its drive letter in uppercase (``c:\\...`` → ``C:\\...``: Vitest finds no suite otherwise).
 
 The output (stdout and stderr together, read as UTF-8 with ``errors="replace"``) loses its ANSI codes (``ESC[`` +
-parameters + a letter) line by line, and is then parsed for pytest, unittest, Karma (``TOTAL: [<k> FAILED, ]<m>
-SUCCESS``, with the totals of the last ``Executed <x> of <y>`` line before it) and ``flutter test`` (``<MM:SS>
-+<p>[ ~<s>][ -<f>]: All tests passed!``, ``All tests skipped.`` or ``Some tests failed.``; a file that does not
-load is an error, not a failure) summaries. A value chained with ``&&`` gets one total per command (up to 6 commands,
-so the report fits in 10 lines; with more, one total and a note): summary k goes to command k. Any other runner gets
-its exit code and its last lines (``runner not recognized``). ``total`` is the runner's own (``Ran N tests``, Karma's
-``<y>``, Flutter's ``p + s + f``) or ``passed + failed + errors + skipped + xfailed + xpassed``, without
-``deselected`` or ``warnings``.
+parameters + a letter) line by line, and is then parsed for these summaries:
+
+- pytest and unittest;
+- Karma: ``TOTAL: [<k> FAILED, ]<m> SUCCESS``, with the totals of the last ``Executed <x> of <y>`` line before it;
+- ``flutter test``: ``<MM:SS> +<p>[ ~<s>][ -<f>]: All tests passed!``, ``All tests skipped.`` or ``Some tests
+  failed.``; a file that does not load (``loading <absolute path>.dart``) is an error, not a failure;
+- Vitest (default reporter): ``Tests  <counts> (<total>)`` or ``Tests  no tests`` right after ``Test Files``, with
+  the first value of ``Duration``; ``todo`` counts as skipped, and a file that runs no test and each unhandled error
+  of ``Errors  <n> error(s)`` are errors;
+- Playwright (``list`` reporter): the final block of ``<n> passed[ (<t>)]``, ``failed``, ``flaky``, ``skipped``,
+  ``did not run`` and ``interrupted`` lines after ``Running <n> tests using <w> workers``; ``did not run`` counts as
+  skipped, ``interrupted`` as failed, ``<n> error(s) was/were not a part of any test`` as errors, and a flaky test
+  as passed with the note ``<n> flaky (passed on retry)``.
+  Without ``passed (<t>)`` the time is the measured one for a single command, ``n/a`` in a chain.
+
+A value chained with ``&&`` gets one total per command (up to 6 commands, so the report fits in 10 lines; with more,
+one total and a note): summary k goes to command k. Any other runner (Jest, other reporters) gets its exit code and
+its last lines (``runner not recognized``). ``total`` is the runner's own (``Ran N tests``, Karma's ``<y>``,
+Flutter's ``p + s + f``, Vitest's ``<total>``, Playwright's sum) or ``passed + failed + errors + skipped + xfailed +
+xpassed``, without ``deselected`` or ``warnings``.
 
 After ``--timeout`` seconds (570 by default, below the 600 s of a Bash call) the whole process tree is killed and the
 report says ``timeout after <N> s``. The script does not clean up containers or other resources of the stack.
@@ -86,6 +98,29 @@ _FLUTTER_FRAME: re.Pattern[str] = re.compile(r"\s+(?P<path>(?:[A-Za-z]:)?[^:\s]+
 _FLUTTER_COMPILE: re.Pattern[str] = re.compile(
     r"(?P<path>(?:[A-Za-z]:)?[^\s:=\"]+\.dart):(?P<line>\d+):\d+: (?P<error>Error: .+)"
 )
+_VITEST_COUNTS: str = r"\d+ [a-z]+(?: \| \d+ [a-z]+)*"
+_VITEST_FILES: re.Pattern[str] = re.compile(rf"\s*Test Files  (?P<counts>{_VITEST_COUNTS}) \(\d+\)")
+_VITEST_TESTS: re.Pattern[str] = re.compile(rf"\s*Tests  (?:(?P<counts>{_VITEST_COUNTS}) \((?P<total>\d+)\)|no tests)")
+_VITEST_ERRORS: re.Pattern[str] = re.compile(r"\s*Errors  (?P<errors>\d+) errors?")
+_VITEST_DURATION: re.Pattern[str] = re.compile(r"\s*Duration  (?P<time>[0-9.]+m?s)(?: \(.*\))?")
+_VITEST_HEADER: re.Pattern[str] = re.compile(r"\s*FAIL  (?P<name>.+?)(?: \[ (?P<file>.+) \])?")
+_VITEST_LOCATION: re.Pattern[str] = re.compile(r"\s*❯ (?:\S+ )?(?P<path>(?:[A-Za-z]:)?[^\s:]+):(?P<line>\d+):\d+")
+_PLAYWRIGHT_RUNNING: re.Pattern[str] = re.compile(r"Running \d+ tests? using \d+ workers?(?:, .*)?")
+_PLAYWRIGHT_COUNT: re.Pattern[str] = re.compile(
+    r"  (?P<count>\d+) (?P<word>passed|failed|flaky|skipped|did not run|interrupted)"
+    r"(?: \((?P<time>[0-9.]+)(?P<unit>ms|s|m|h)\))?"
+)
+_PLAYWRIGHT_OUTSIDE: re.Pattern[str] = re.compile(
+    r"  (?P<count>\d+) errors? (?:was|were) not a part of any test, see above for details"
+)
+_PLAYWRIGHT_ENTRY: re.Pattern[str] = re.compile(
+    r"(?:\[[^\]]+\] › )?(?P<file>[^\s:]+):(?P<line>\d+):\d+ › (?P<title>.+?)(?: ─+)?"
+)
+_PLAYWRIGHT_NUMBERED: re.Pattern[str] = re.compile(r"  \d+\) (?P<entry>.+?)(?: ─+)?")
+_PLAYWRIGHT_FRAME: re.Pattern[str] = re.compile(
+    r"\s+at (?:.*\()?(?P<path>(?:[A-Za-z]:)?[^\s:()]+):(?P<line>\d+):\d+\)?"
+)
+_PLAYWRIGHT_UNITS: dict[str, float] = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
 _FOREIGN_ABSOLUTE: re.Pattern[str] = re.compile(r"[A-Za-z]:[\\/]")
 _ANSI: re.Pattern[str] = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -101,6 +136,7 @@ class Summary:
     time: str
     failures: list[str] = field(default_factory=list)
     failed_status: bool = False  # FAILED or no tests ran, even without failures or errors
+    flaky: int = 0  # Playwright's tests that passed on retry, counted as passed
 
     @property
     def bad(self) -> bool:
@@ -109,7 +145,8 @@ class Summary:
 
     def text(self) -> str:
         """Return the totals in the report's format."""
-        return f"{self.total} total, {self.failed} failed, {self.errors} errors, {self.skipped} skipped in {self.time}"
+        return (f"{self.total} total, {self.failed} failed, {self.errors} errors, {self.skipped} skipped in "
+                f"{self.time or 'n/a'}")
 
 
 class Stop(Exception):
@@ -504,16 +541,137 @@ def flutter_failures(
     return result, loads
 
 
+def vitest_failures(
+    lines: list[str],
+    root: Path
+) -> tuple[list[str], int]:
+    """Return the failure lines of a Vitest run (``lines`` ends with its summary), in output order, and how many
+    files failed as a whole (``FAIL  [|<project>| ]<file> [ <file> ]``: no suite, or an error loading it). The test
+    is the header ``FAIL  <file> > <describe> > <test>`` (consecutive headers share one error block), the error the
+    first line of its block and the location its first ``❯ [<function> ]<path>:<line>:<col>`` in the project, outside
+    ``node_modules`` (not ``node:``); a ``⎯`` rule closes the block."""
+    result: list[str] = []
+    files: int = 0
+    names: list[str] = []
+    location: tuple[str, str] | None = None
+    error: str = ""
+    for line in [*lines, "⎯"]:
+        header: re.Match[str] | None = _VITEST_HEADER.fullmatch(line)
+        if names and (line.lstrip().startswith("⎯") or (header and (error or location))):
+            result += [_failure(name, location, error) for name in names]
+            names, location, error = [], None, ""
+        if header:
+            names.append(header["name"])
+            files += header["file"] is not None  # Vitest adds "[ <file> ]" to file tasks only
+            continue
+        if not names or not line.strip():
+            continue
+        found: re.Match[str] | None = _VITEST_LOCATION.fullmatch(line)
+        if found:
+            relative: str | None = project_path(found["path"], root)
+            if relative and not location and not relative.startswith("node_modules/"):
+                location = (relative, found["line"])
+        elif not error:
+            error = line.strip()
+    return result, files
+
+
+def _playwright_key(text: str) -> str:
+    """Return a test entry of Playwright's report without its indent and its trailing ``─`` rule."""
+    return re.sub(r"\s*─+$", "", text.strip())
+
+
+def playwright_failures(
+    lines: list[str],
+    entries: list[str],
+    root: Path
+) -> list[str]:
+    """Return the failure lines of a Playwright run (``list`` reporter): one per entry of its ``failed`` and
+    ``interrupted`` lists (``[<project>] › <file>:<line>:<col> › <title>``), with the error and the location of its
+    numbered block (``<k>) <entry>``: the first line, and the first ``at`` frame in the project, outside
+    ``node_modules``; else the entry's ``<file>:<line>``). ``lines`` ends before the summary."""
+    blocks: dict[str, tuple[tuple[str, str] | None, str]] = {}
+    index: int = 0
+    while index < len(lines):
+        numbered: re.Match[str] | None = _PLAYWRIGHT_NUMBERED.fullmatch(lines[index])
+        index += 1
+        if not numbered:
+            continue
+        location: tuple[str, str] | None = None
+        error: str = ""
+        while index < len(lines) and not _PLAYWRIGHT_NUMBERED.fullmatch(lines[index]) and not lines[
+            index
+        ].lstrip().startswith("Retry #"):
+            frame: re.Match[str] | None = _PLAYWRIGHT_FRAME.fullmatch(lines[index])
+            relative: str | None = project_path(frame["path"], root) if frame else None
+            if frame and relative and not location and not relative.startswith("node_modules/"):
+                location = (relative, frame["line"])
+            elif not frame and not error and lines[index].strip():
+                error = lines[index].strip()
+            index += 1
+        blocks.setdefault(_playwright_key(numbered["entry"]), (location, error))
+    result: list[str] = []
+    for entry in entries:
+        found: re.Match[str] | None = _PLAYWRIGHT_ENTRY.fullmatch(entry)
+        where, error = blocks.get(entry, (None, ""))
+        if not found:
+            result.append(_failure(entry, where, error))
+            continue
+        file: str = project_path(found["file"], root) or found["file"].replace("\\", "/")
+        result.append(_failure(f"{file}::{found['title']}", where or (file, found["line"]), error))
+    return result
+
+
+def playwright_summary(
+    lines: list[str],
+    start: int,
+    index: int,
+    root: Path
+) -> tuple[Summary, int]:
+    """Return the summary of the Playwright count block that starts at ``lines[index]`` and the index right after
+    it. ``did not run`` counts as skipped, ``interrupted`` as failed and ``flaky`` as passed (with its own count);
+    ``<n> error(s) was/were not a part of any test`` (a ``globalTeardown`` that throws, for example) are errors."""
+    counts: dict[str, int] = {}
+    outside: int = 0
+    seconds: str = ""
+    entries: list[str] = []
+    current: str = ""
+    end: int = index
+    while end < len(lines):
+        count: re.Match[str] | None = _PLAYWRIGHT_COUNT.fullmatch(lines[end])
+        if count:
+            current = count["word"]
+            counts[current] = counts.get(current, 0) + int(count["count"])
+            if count["time"]:
+                seconds = f"{round(float(count['time']) * _PLAYWRIGHT_UNITS[count['unit']], 3):g}s"
+        elif caught := _PLAYWRIGHT_OUTSIDE.fullmatch(lines[end]):
+            outside += int(caught["count"])
+            current = ""
+        elif lines[end].startswith("    ") and current in ("failed", "flaky", "interrupted"):
+            if current != "flaky":
+                entries.append(_playwright_key(lines[end]))
+        else:
+            break
+        end += 1
+    failed: int = counts.get("failed", 0) + counts.get("interrupted", 0)
+    skipped: int = counts.get("skipped", 0) + counts.get("did not run", 0)
+    summary: Summary = Summary(sum(counts.values()), failed, outside, skipped, seconds,
+                               playwright_failures(lines[start:index], entries, root),
+                               failed_status=bool(failed or outside), flaky=counts.get("flaky", 0))
+    return summary, end
+
+
 def summaries(
     output: str,
     root: Path
 ) -> list[Summary]:
-    """Return the pytest, unittest, Karma and ``flutter test`` summaries of ``output``, in order, each with the
-    failures printed after the previous one."""
+    """Return the pytest, unittest, Karma, ``flutter test``, Vitest and Playwright (``list`` reporter) summaries of
+    ``output``, in order, each with the failures printed after the previous one."""
     lines: list[str] = output_lines(output)
     found: list[Summary] = []
     start: int = 0
     index: int = 0
+    running: int = -1  # the last "Running <n> tests using <w> workers" line of Playwright
     while index < len(lines):
         line: str = lines[index]
         pytest: re.Match[str] | None = _PYTEST_SUMMARY.fullmatch(line)
@@ -522,6 +680,11 @@ def summaries(
         flutter: re.Match[str] | None = _FLUTTER_PROGRESS.fullmatch(line)
         if flutter and flutter["text"] not in _FLUTTER_END:
             flutter = None
+        vitest: re.Match[str] | None = _VITEST_TESTS.fullmatch(line) if index else None
+        files: re.Match[str] | None = _VITEST_FILES.fullmatch(lines[index - 1]) if vitest else None
+        if _PLAYWRIGHT_RUNNING.fullmatch(line):
+            running = index
+        playwright: bool = running >= start and bool(_PLAYWRIGHT_COUNT.fullmatch(line))
         if pytest:
             counts: dict[str, int] = {}
             for part in re.findall(r"(\d+) (\w+)", pytest["counts"]):
@@ -573,6 +736,33 @@ def summaries(
                               failures, failed_status=flutter["text"] == "Some tests failed.")
             found.append(summary)
             start = index + 1
+        elif vitest and files:
+            duration: re.Match[str] | None = None
+            unhandled: int = 0
+            end = index + 1
+            while end < len(lines) and end <= index + 4:  # "Type Errors", "Errors", "Start at", then "Duration"
+                duration = _VITEST_DURATION.fullmatch(lines[end])
+                if duration:
+                    break
+                caught: re.Match[str] | None = _VITEST_ERRORS.fullmatch(lines[end])
+                unhandled += int(caught["errors"]) if caught else 0
+                end += 1
+            if duration:
+                tests: dict[str, int] = {word: int(number) for number, word in re.findall(r"(\d+) ([a-z]+)",
+                                                                                          vitest["counts"] or "")}
+                failed_files: int = sum(int(number) for number in re.findall(r"(\d+) failed", files["counts"]))
+                failures, whole = vitest_failures(lines[start:index + 1], root)
+                summary = Summary(int(vitest["total"] or 0), tests.get("failed", 0),
+                                  min(whole, failed_files) + unhandled, tests.get("skipped", 0) + tests.get("todo", 0),
+                                  duration["time"], failures, failed_status=bool(failed_files or unhandled))
+                found.append(summary)
+                start = end + 1
+                index = end
+        elif playwright:
+            summary, end = playwright_summary(lines, start, index, root)
+            found.append(summary)
+            start = end
+            index = end - 1
         index += 1
     return found
 
@@ -677,6 +867,8 @@ def report(
         if timed_out:
             head.append(f"Totals: timeout after {timeout} s")
         else:
+            if len(found) == 1 and not found[0].time:
+                found[0].time = _seconds(elapsed)  # Playwright without "passed (<t>)": the measured time
             head.append(f"Totals: {(found[0] if len(found) == 1 else _merged(found, elapsed)).text()}")
     else:
         rows: list[str] | None = (
@@ -689,6 +881,9 @@ def report(
             head += ["Totals:", *rows]
             if timed_out and not any("timeout after" in row for row in rows):
                 note = f"Note: timeout after {timeout} s"
+    flaky: int = sum(summary.flaky for summary in found)
+    if flaky:
+        note = f"{note or 'Note:'}{';' if note else ''} {flaky} flaky (passed on retry)"
     tail: list[str] = [note] if note else []
     if not failures:
         return head + ["Failures: none"] + tail

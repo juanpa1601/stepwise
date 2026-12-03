@@ -27,7 +27,7 @@ El objetivo es publicar `2.2.0`: `run_tests.py` lee los tres runners y corre bie
 - **CA-31 (manual: documentación):** Dado el paso 1 hecho, cuando se lee `CHANGELOG.md`, entonces `[Unreleased]` trae la viñeta `Fixed` del arreglo de Windows de `run_tests.py`.
 
 **Paso 2: Vitest, Playwright y documentación de los runners**
-- **CA-9:** Dado `vitest_ok.txt` (con `skip` y `todo`, sale con 0), cuando corre, entonces sale con 0 y `Totals:` da el total entre paréntesis de `Tests`, `skipped` = saltados + `todo` y el primer valor de `Duration` en segundos.
+- **CA-9:** Dado `vitest_ok.txt` (con `skip` y `todo`, sale con 0), cuando corre, entonces sale con 0 y `Totals:` da el total entre paréntesis de `Tests`, `skipped` = saltados + `todo` y el primer valor de `Duration` tal como lo imprime Vitest (`ms` o `s`).
 - **CA-10:** Dados `vitest_fail.txt` y `vitest_frame.txt`, cuando corre, entonces `Totals:` da `1 failed` y `Failures:` trae `- <ruta> > <describe> > <test> — <ruta>:<línea>: <error>`, con la primera ubicación del proyecto fuera de `node_modules` (de `❯ <función> <ruta>:<l>:<c>` toma `<ruta>`).
 - **CA-11:** Dados `vitest_nosuite.txt` (`Tests  no tests`) y `vitest_unhandled.txt` (`Errors  1 error`), cuando corre, entonces cada archivo sin suite y cada error no manejado suma a `errors`; un encabezado `|<proyecto>| ` y las líneas `Type Errors`/`Errors` no rompen el resumen.
 - **CA-12:** Dadas líneas parecidas (`Tests` sin total, `Test Files` sola, `Tests` sin `Test Files` antes) y la salida de Jest de los tests actuales, cuando corre, entonces no se leen como Vitest.

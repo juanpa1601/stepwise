@@ -4,6 +4,9 @@ Changes to the `stepwise` plugin. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+- **`scripts/run_tests.py` reads `flutter test`, Vitest (default reporter) and Playwright (`list` reporter) summaries**, so `Totals:` and `Failures:` are filled instead of generic mode. Flutter: `<MM:SS> +<p> ~<s> -<f>: All tests passed! | All tests skipped. | Some tests failed.`, and a file that doesn't load (`loading <absolute path>.dart`) is an error. Vitest: the `Tests  <counts> (<total>)` line after `Test Files`, `todo` as skipped, a file without a suite and each unhandled error (`Errors  <n>`) as errors, the first value of `Duration`. Playwright: the final count block after `Running <n> tests`, `did not run` as skipped, `interrupted` as failed, errors outside any test (`<n> error was not a part of any test`) as errors, a flaky test as passed with the note `<n> flaky (passed on retry)`, and, when no test passed (no `passed (<t>)` line), the measured time for a single command or `n/a` in a chain. Fixtures are real captures of Flutter 3.44.0, Vitest 5.1.1 and Playwright 1.65.1.
+
 ### Fixed
 - **`scripts/run_tests.py` on Windows:** it runs the command from the working directory with its drive letter in uppercase (a session that starts in `c:\...` made Vitest find no suite), and without `CLAUDE_CODE_GIT_BASH_PATH` or `SHELL` (for example from PowerShell) it takes the `bin\bash.exe` of the Git whose `git.exe` comes first on the `PATH` (`<Git>\cmd` or `<Git>\mingw64\bin`), instead of stopping with `shell not found`. It still never looks for `bash` itself on the `PATH`.
 

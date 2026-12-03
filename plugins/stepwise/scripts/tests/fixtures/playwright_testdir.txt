@@ -1,0 +1,28 @@
+
+Running 2 tests using 1 worker
+
+  ok 1 [chromium] › tests\tmp-pw\e2e\login.spec.ts:4:3 › tmp capture › passes (512ms)
+  x  2 [chromium] › tests\tmp-pw\e2e\login.spec.ts:9:3 › tmp capture › fails on purpose (135ms)
+
+
+  1) [chromium] › tests\tmp-pw\e2e\login.spec.ts:9:3 › tmp capture › fails on purpose ──────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: "bye"
+    Received: "hello"
+
+       9 |   test('fails on purpose', async ({ page }) => {
+      10 |     await page.setContent('<h1>hello</h1>')
+    > 11 |     expect(await page.locator('h1').textContent()).toBe('bye')
+         |                                                    ^
+      12 |   })
+      13 | })
+      14 |
+        at {ROOT}\tests\tmp-pw\e2e\login.spec.ts:11:52
+
+    Error Context: test-results\tmp-pw\login-tmp-capture-fails-on-purpose-chromium\error-context.md
+
+  1 failed
+    [chromium] › tests\tmp-pw\e2e\login.spec.ts:9:3 › tmp capture › fails on purpose ───────────────
+  1 passed (1.9s)
