@@ -1,0 +1,5 @@
+00:00 +0: loading {ROOT}/test/tmp_capture/tmp_ok_test.dart
+00:00 +0: tmp capture passes
+00:00 +1: tmp capture is skipped
+  Skip: capture of a skipped test
+00:00 +1 ~1: All tests passed!

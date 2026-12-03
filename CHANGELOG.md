@@ -4,6 +4,9 @@ Changes to the `stepwise` plugin. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+- **`scripts/run_tests.py` on Windows:** it runs the command from the working directory with its drive letter in uppercase (a session that starts in `c:\...` made Vitest find no suite), and without `CLAUDE_CODE_GIT_BASH_PATH` or `SHELL` (for example from PowerShell) it takes the `bin\bash.exe` of the Git whose `git.exe` comes first on the `PATH` (`<Git>\cmd` or `<Git>\mingw64\bin`), instead of stopping with `shell not found`. It still never looks for `bash` itself on the `PATH`.
+
 ## [2.1.0] - 2026-11-21
 
 ### Added
