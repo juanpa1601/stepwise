@@ -1,0 +1,29 @@
+
+Running 2 tests using 1 worker
+
+  ok 1 [chromium] › tests\tmp-pw\flaky.spec.ts:4:3 › tmp capture › passes (115ms)
+  x  2 [chromium] › tests\tmp-pw\flaky.spec.ts:9:3 › tmp capture › is flaky (78ms)
+  ok 3 [chromium] › tests\tmp-pw\flaky.spec.ts:9:3 › tmp capture › is flaky (retry #1) (100ms)
+
+
+  1) [chromium] › tests\tmp-pw\flaky.spec.ts:9:3 › tmp capture › is flaky ──────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 1
+    Received: 0
+
+       9 |   test('is flaky', async ({ page }, testInfo) => {
+      10 |     await page.setContent('<h1>hello</h1>')
+    > 11 |     expect(testInfo.retry).toBe(1)
+         |                            ^
+      12 |   })
+      13 | })
+      14 |
+        at {ROOT}\tests\tmp-pw\flaky.spec.ts:11:28
+
+    Error Context: test-results\tmp-pw\flaky-tmp-capture-is-flaky-chromium\error-context.md
+
+  1 flaky
+    [chromium] › tests\tmp-pw\flaky.spec.ts:9:3 › tmp capture › is flaky ───────────────────────────
+  1 passed (1.4s)

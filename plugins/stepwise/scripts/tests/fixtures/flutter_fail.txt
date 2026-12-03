@@ -1,0 +1,18 @@
+00:00 +0: loading {ROOT}/test/tmp_capture/tmp_fail_test.dart
+00:00 +0: {ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture passes too
+00:00 +1: {ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails on purpose
+00:00 +1 -1: {ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails on purpose [E]
+  Expected: <2>
+    Actual: <1>
+
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test\tmp_capture\tmp_fail_test.dart 10:7            main.<fn>.<fn>
+
+00:00 +1 -1: {ROOT}/test/tmp_capture/tmp_ok_test.dart: tmp capture passes
+00:00 +2 -1: {ROOT}/test/tmp_capture/tmp_ok_test.dart: tmp capture is skipped
+  Skip: capture of a skipped test
+00:00 +2 ~1 -1: Some tests failed.
+
+Failing tests:
+  {ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails on purpose

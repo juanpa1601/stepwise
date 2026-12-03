@@ -8,15 +8,31 @@ Usage, from the project root::
 each one matches ``[A-Za-z0-9_./:\\[\\]][A-Za-z0-9_./:\\[\\]-]*``, so no shell syntax and no leading ``-``). The
 command comes only from ``CLAUDE.md`` in the working directory and runs once, exactly as written, with the shell of
 Claude Code's Bash tool (``-c``): on Windows ``CLAUDE_CODE_GIT_BASH_PATH`` (when it exists and is named ``bash.exe``,
-``sh.exe``, ``bash`` or ``sh``), else ``SHELL`` (an absolute path that exists), never ``bash`` from the ``PATH`` and
-never ``System32`` (WSL); elsewhere ``SHELL``, else ``/bin/sh``.
+``sh.exe``, ``bash`` or ``sh``), else ``SHELL`` (an absolute path that exists), else the ``bin\\bash.exe`` of the Git
+whose ``git.exe`` comes first in the ``PATH`` (``<Git>\\cmd`` or ``<Git>\\mingw64\\bin``); never ``bash`` from the
+``PATH`` and never ``System32`` (WSL); elsewhere ``SHELL``, else ``/bin/sh``. On Windows the command runs from the
+working directory with its drive letter in uppercase (``c:\\...`` → ``C:\\...``: Vitest finds no suite otherwise).
 
 The output (stdout and stderr together, read as UTF-8 with ``errors="replace"``) loses its ANSI codes (``ESC[`` +
-parameters + a letter) line by line, and is then parsed for pytest, unittest and Karma (``TOTAL: [<k> FAILED, ]<m>
-SUCCESS``, with the totals of the last ``Executed <x> of <y>`` line before it) summaries. A value chained with ``&&``
-gets one total per command (up to 6 commands, so the report fits in 10 lines; with more, one total and a note):
-summary k goes to command k. Any other runner gets its exit code and its last lines (``runner not recognized``).
-``total`` is the runner's own (``Ran N tests``, Karma's ``<y>``) or ``passed + failed + errors + skipped + xfailed +
+parameters + a letter) line by line, and is then parsed for these summaries:
+
+- pytest and unittest;
+- Karma: ``TOTAL: [<k> FAILED, ]<m> SUCCESS``, with the totals of the last ``Executed <x> of <y>`` line before it;
+- ``flutter test``: ``<MM:SS> +<p>[ ~<s>][ -<f>]: All tests passed!``, ``All tests skipped.`` or ``Some tests
+  failed.``; a file that does not load (``loading <absolute path>.dart``) is an error, not a failure;
+- Vitest (default reporter): ``Tests  <counts> (<total>)`` or ``Tests  no tests`` right after ``Test Files``, with
+  the first value of ``Duration``; ``todo`` counts as skipped, and a file that runs no test and each unhandled error
+  of ``Errors  <n> error(s)`` are errors;
+- Playwright (``list`` reporter): the final block of ``<n> passed[ (<t>)]``, ``failed``, ``flaky``, ``skipped``,
+  ``did not run`` and ``interrupted`` lines after ``Running <n> tests using <w> workers``; ``did not run`` counts as
+  skipped, ``interrupted`` as failed, ``<n> error(s) was/were not a part of any test`` as errors, and a flaky test
+  as passed with the note ``<n> flaky (passed on retry)``.
+  Without ``passed (<t>)`` the time is the measured one for a single command, ``n/a`` in a chain.
+
+A value chained with ``&&`` gets one total per command (up to 6 commands, so the report fits in 10 lines; with more,
+one total and a note): summary k goes to command k. Any other runner (Jest, other reporters) gets its exit code and
+its last lines (``runner not recognized``). ``total`` is the runner's own (``Ran N tests``, Karma's ``<y>``,
+Flutter's ``p + s + f``, Vitest's ``<total>``, Playwright's sum) or ``passed + failed + errors + skipped + xfailed +
 xpassed``, without ``deselected`` or ``warnings``.
 
 After ``--timeout`` seconds (570 by default, below the 600 s of a Bash call) the whole process tree is killed and the
@@ -72,6 +88,39 @@ _KARMA_EXECUTED: re.Pattern[str] = re.compile(
 )
 _KARMA_FRAME: re.Pattern[str] = re.compile(r"\s+at .*\((?P<path>[^()]+?):(?P<line>\d+):\d+\)")
 _URL_SCHEME: re.Pattern[str] = re.compile(r"[A-Za-z][\w+.-]+:")  # http:, webpack:; not a drive letter
+_FLUTTER_PROGRESS: re.Pattern[str] = re.compile(
+    r"(?P<mins>\d{2,}):(?P<secs>\d{2}) \+(?P<passed>\d+)(?: ~(?P<skipped>\d+))?(?: -(?P<failed>\d+))?: (?P<text>.*)"
+)
+_FLUTTER_END: frozenset[str] = frozenset({"All tests passed!", "All tests skipped.", "Some tests failed."})
+_FLUTTER_TEST: re.Pattern[str] = re.compile(r"(?:(?P<file>(?:[A-Za-z]:)?[/\\].*?\.dart): )?(?P<name>.+)")
+_FLUTTER_LOADING: re.Pattern[str] = re.compile(r"loading (?P<path>(?:[A-Za-z]:)?[/\\].*\.dart)")
+_FLUTTER_FRAME: re.Pattern[str] = re.compile(r"\s+(?P<path>(?:[A-Za-z]:)?[^:\s]+) (?P<line>\d+):\d+\s+.*")
+_FLUTTER_COMPILE: re.Pattern[str] = re.compile(
+    r"(?P<path>(?:[A-Za-z]:)?[^\s:=\"]+\.dart):(?P<line>\d+):\d+: (?P<error>Error: .+)"
+)
+_VITEST_COUNTS: str = r"\d+ [a-z]+(?: \| \d+ [a-z]+)*"
+_VITEST_FILES: re.Pattern[str] = re.compile(rf"\s*Test Files  (?P<counts>{_VITEST_COUNTS}) \(\d+\)")
+_VITEST_TESTS: re.Pattern[str] = re.compile(rf"\s*Tests  (?:(?P<counts>{_VITEST_COUNTS}) \((?P<total>\d+)\)|no tests)")
+_VITEST_ERRORS: re.Pattern[str] = re.compile(r"\s*Errors  (?P<errors>\d+) errors?")
+_VITEST_DURATION: re.Pattern[str] = re.compile(r"\s*Duration  (?P<time>[0-9.]+m?s)(?: \(.*\))?")
+_VITEST_HEADER: re.Pattern[str] = re.compile(r"\s*FAIL  (?P<name>.+?)(?: \[ (?P<file>.+) \])?")
+_VITEST_LOCATION: re.Pattern[str] = re.compile(r"\s*❯ (?:\S+ )?(?P<path>(?:[A-Za-z]:)?[^\s:]+):(?P<line>\d+):\d+")
+_PLAYWRIGHT_RUNNING: re.Pattern[str] = re.compile(r"Running \d+ tests? using \d+ workers?(?:, .*)?")
+_PLAYWRIGHT_COUNT: re.Pattern[str] = re.compile(
+    r"  (?P<count>\d+) (?P<word>passed|failed|flaky|skipped|did not run|interrupted)"
+    r"(?: \((?P<time>[0-9.]+)(?P<unit>ms|s|m|h)\))?"
+)
+_PLAYWRIGHT_OUTSIDE: re.Pattern[str] = re.compile(
+    r"  (?P<count>\d+) errors? (?:was|were) not a part of any test, see above for details"
+)
+_PLAYWRIGHT_ENTRY: re.Pattern[str] = re.compile(
+    r"(?:\[[^\]]+\] › )?(?P<file>[^\s:]+):(?P<line>\d+):\d+ › (?P<title>.+?)(?: ─+)?"
+)
+_PLAYWRIGHT_NUMBERED: re.Pattern[str] = re.compile(r"  \d+\) (?P<entry>.+?)(?: ─+)?")
+_PLAYWRIGHT_FRAME: re.Pattern[str] = re.compile(
+    r"\s+at (?:.*\()?(?P<path>(?:[A-Za-z]:)?[^\s:()]+):(?P<line>\d+):\d+\)?"
+)
+_PLAYWRIGHT_UNITS: dict[str, float] = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
 _FOREIGN_ABSOLUTE: re.Pattern[str] = re.compile(r"[A-Za-z]:[\\/]")
 _ANSI: re.Pattern[str] = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -87,6 +136,7 @@ class Summary:
     time: str
     failures: list[str] = field(default_factory=list)
     failed_status: bool = False  # FAILED or no tests ran, even without failures or errors
+    flaky: int = 0  # Playwright's tests that passed on retry, counted as passed
 
     @property
     def bad(self) -> bool:
@@ -95,7 +145,8 @@ class Summary:
 
     def text(self) -> str:
         """Return the totals in the report's format."""
-        return f"{self.total} total, {self.failed} failed, {self.errors} errors, {self.skipped} skipped in {self.time}"
+        return (f"{self.total} total, {self.failed} failed, {self.errors} errors, {self.skipped} skipped in "
+                f"{self.time or 'n/a'}")
 
 
 class Stop(Exception):
@@ -185,16 +236,34 @@ def _system_shell(
     return folder in system or "windowsapps" in folder
 
 
+def git_bash(env: dict[str, str]) -> str:
+    """Return ``<Git>\\bin\\bash.exe`` for the first ``git.exe`` in the ``PATH`` of ``env`` when it is
+    ``<Git>\\cmd\\git.exe`` or ``<Git>\\mingw64\\bin\\git.exe``, else ``""``. It walks the ``PATH`` folders itself
+    (``shutil.which`` would also look in the working directory) and never looks for ``bash`` in the ``PATH``."""
+    for folder in env.get("PATH", "").split(os.pathsep):
+        if not folder or not (Path(folder) / "git.exe").is_file():
+            continue
+        where: Path = Path(folder)
+        if where.name.lower() == "cmd":
+            return str(where.parent / "bin" / "bash.exe")
+        if where.name.lower() == "bin" and where.parent.name.lower() == "mingw64":
+            return str(where.parent.parent / "bin" / "bash.exe")
+        return ""
+    return ""
+
+
 def choose_shell(
     env: dict[str, str],
     windows: bool
 ) -> str | None:
-    """Return the shell that runs the command, or ``None`` on Windows when neither ``CLAUDE_CODE_GIT_BASH_PATH`` nor
-    ``SHELL`` names a usable one."""
+    """Return the shell that runs the command, or ``None`` on Windows when neither ``CLAUDE_CODE_GIT_BASH_PATH``,
+    ``SHELL`` nor the ``git`` of the ``PATH`` gives a usable one."""
     if not windows:
         shell: str = env.get("SHELL", "")
         return shell if shell and Path(shell).is_absolute() and Path(shell).is_file() else "/bin/sh"
-    candidates: list[tuple[str, bool]] = [(env.get("CLAUDE_CODE_GIT_BASH_PATH", ""), True), (env.get("SHELL", ""), False)]
+    candidates: list[tuple[str, bool]] = [
+        (env.get("CLAUDE_CODE_GIT_BASH_PATH", ""), True), (env.get("SHELL", ""), False), (git_bash(env), True)
+    ]
     for value, named in candidates:
         if not value:
             continue
@@ -204,6 +273,14 @@ def choose_shell(
         if path.is_absolute() and path.is_file() and not _system_shell(path, env):
             return str(path)
     return None
+
+
+def upper_drive(path: Path) -> Path:
+    """Return ``path`` with its drive letter in uppercase (``c:\\x`` → ``C:\\x``); any other path as it is."""
+    text: str = str(path)
+    if len(text) >= 2 and text[1] == ":" and text[0].isalpha() and text[0].islower():
+        return Path(text[0].upper() + text[1:])
+    return path
 
 
 def split_chain(command: str) -> list[str]:
@@ -409,21 +486,205 @@ def karma_failures(
     return result
 
 
+def flutter_failures(
+    lines: list[str],
+    root: Path
+) -> tuple[list[str], int]:
+    """Return the failure lines of a ``flutter test`` run (``lines`` ends with its summary), in output order, and how
+    many files did not load. A failure is a progress line ending in `` [E]``: ``loading <file>``, with ``<file>`` an
+    absolute ``.dart`` path, is a file that did not load (its location and error come from the first
+    ``<file>.dart:<line>:<col>: Error: ...`` of its own block, else of the lines before it); any other is a test
+    (``[<file>: ]<name>``, where ``<file>`` is absolute, so a test named ``loading ...`` is still a test),
+    with its first detail line as the error and its first frame in the
+    project (``<path> <line>:<col>  <member>``, not ``package:`` or ``dart:``) as the location."""
+    result: list[str] = []
+    loads: int = 0
+    previous: int = -1  # the last progress line before the failure
+    for index, line in enumerate(lines):
+        progress: re.Match[str] | None = _FLUTTER_PROGRESS.fullmatch(line)
+        if not progress:
+            continue
+        text: str = progress["text"]
+        if not text.endswith(" [E]"):
+            previous = index
+            continue
+        end: int = index + 1
+        while end < len(lines) and not _FLUTTER_PROGRESS.fullmatch(lines[end]):
+            end += 1
+        details: list[str] = [detail.strip() for detail in lines[index + 1:end] if detail.strip()]
+        location: tuple[str, str] | None = None
+        error: str = details[0] if details else ""
+        loading: re.Match[str] | None = _FLUTTER_LOADING.fullmatch(text[:-len(" [E]")])
+        if loading:
+            loads += 1
+            path: str = loading["path"]
+            test: str = f"loading {project_path(path, root) or path}"
+            for around in [*lines[index + 1:end], *lines[previous + 1:index]]:  # its own block first
+                compiled: re.Match[str] | None = _FLUTTER_COMPILE.search(around)
+                relative: str | None = project_path(compiled["path"], root) if compiled else None
+                if compiled and relative:
+                    location, error = (relative, compiled["line"]), compiled["error"]
+                    break
+        else:
+            named: re.Match[str] = _FLUTTER_TEST.fullmatch(text[:-len(" [E]")])  # type: ignore[assignment]
+            for detail in lines[index + 1:end]:
+                frame: re.Match[str] | None = _FLUTTER_FRAME.fullmatch(detail)
+                relative = project_path(frame["path"], root) if frame else None
+                if frame and relative:
+                    location = (relative, frame["line"])
+                    break
+            file: str | None = project_path(named["file"], root) if named["file"] else None
+            file = file or (location[0] if location else None)
+            test = f"{file}::{named['name']}" if file else named["name"]
+        result.append(_failure(test, location, error))
+        previous = index
+    return result, loads
+
+
+def vitest_failures(
+    lines: list[str],
+    root: Path
+) -> tuple[list[str], int]:
+    """Return the failure lines of a Vitest run (``lines`` ends with its summary), in output order, and how many
+    files failed as a whole (``FAIL  [|<project>| ]<file> [ <file> ]``: no suite, or an error loading it). The test
+    is the header ``FAIL  <file> > <describe> > <test>`` (consecutive headers share one error block), the error the
+    first line of its block and the location its first ``❯ [<function> ]<path>:<line>:<col>`` in the project, outside
+    ``node_modules`` (not ``node:``); a ``⎯`` rule closes the block."""
+    result: list[str] = []
+    files: int = 0
+    names: list[str] = []
+    location: tuple[str, str] | None = None
+    error: str = ""
+    for line in [*lines, "⎯"]:
+        header: re.Match[str] | None = _VITEST_HEADER.fullmatch(line)
+        if names and (line.lstrip().startswith("⎯") or (header and (error or location))):
+            result += [_failure(name, location, error) for name in names]
+            names, location, error = [], None, ""
+        if header:
+            names.append(header["name"])
+            files += header["file"] is not None  # Vitest adds "[ <file> ]" to file tasks only
+            continue
+        if not names or not line.strip():
+            continue
+        found: re.Match[str] | None = _VITEST_LOCATION.fullmatch(line)
+        if found:
+            relative: str | None = project_path(found["path"], root)
+            if relative and not location and not relative.startswith("node_modules/"):
+                location = (relative, found["line"])
+        elif not error:
+            error = line.strip()
+    return result, files
+
+
+def _playwright_key(text: str) -> str:
+    """Return a test entry of Playwright's report without its indent and its trailing ``─`` rule."""
+    return re.sub(r"\s*─+$", "", text.strip())
+
+
+def playwright_failures(
+    lines: list[str],
+    entries: list[str],
+    root: Path
+) -> list[str]:
+    """Return the failure lines of a Playwright run (``list`` reporter): one per entry of its ``failed`` and
+    ``interrupted`` lists (``[<project>] › <file>:<line>:<col> › <title>``), with the error and the location of its
+    numbered block (``<k>) <entry>``: the first line, and the first ``at`` frame in the project, outside
+    ``node_modules``; else the entry's ``<file>:<line>``). ``lines`` ends before the summary."""
+    blocks: dict[str, tuple[tuple[str, str] | None, str]] = {}
+    index: int = 0
+    while index < len(lines):
+        numbered: re.Match[str] | None = _PLAYWRIGHT_NUMBERED.fullmatch(lines[index])
+        index += 1
+        if not numbered:
+            continue
+        location: tuple[str, str] | None = None
+        error: str = ""
+        while index < len(lines) and not _PLAYWRIGHT_NUMBERED.fullmatch(lines[index]) and not lines[
+            index
+        ].lstrip().startswith("Retry #"):
+            frame: re.Match[str] | None = _PLAYWRIGHT_FRAME.fullmatch(lines[index])
+            relative: str | None = project_path(frame["path"], root) if frame else None
+            if frame and relative and not location and not relative.startswith("node_modules/"):
+                location = (relative, frame["line"])
+            elif not frame and not error and lines[index].strip():
+                error = lines[index].strip()
+            index += 1
+        blocks.setdefault(_playwright_key(numbered["entry"]), (location, error))
+    result: list[str] = []
+    for entry in entries:
+        found: re.Match[str] | None = _PLAYWRIGHT_ENTRY.fullmatch(entry)
+        where, error = blocks.get(entry, (None, ""))
+        if not found:
+            result.append(_failure(entry, where, error))
+            continue
+        file: str = project_path(found["file"], root) or found["file"].replace("\\", "/")
+        result.append(_failure(f"{file}::{found['title']}", where or (file, found["line"]), error))
+    return result
+
+
+def playwright_summary(
+    lines: list[str],
+    start: int,
+    index: int,
+    root: Path
+) -> tuple[Summary, int]:
+    """Return the summary of the Playwright count block that starts at ``lines[index]`` and the index right after
+    it. ``did not run`` counts as skipped, ``interrupted`` as failed and ``flaky`` as passed (with its own count);
+    ``<n> error(s) was/were not a part of any test`` (a ``globalTeardown`` that throws, for example) are errors."""
+    counts: dict[str, int] = {}
+    outside: int = 0
+    seconds: str = ""
+    entries: list[str] = []
+    current: str = ""
+    end: int = index
+    while end < len(lines):
+        count: re.Match[str] | None = _PLAYWRIGHT_COUNT.fullmatch(lines[end])
+        if count:
+            current = count["word"]
+            counts[current] = counts.get(current, 0) + int(count["count"])
+            if count["time"]:
+                seconds = f"{round(float(count['time']) * _PLAYWRIGHT_UNITS[count['unit']], 3):g}s"
+        elif caught := _PLAYWRIGHT_OUTSIDE.fullmatch(lines[end]):
+            outside += int(caught["count"])
+            current = ""
+        elif lines[end].startswith("    ") and current in ("failed", "flaky", "interrupted"):
+            if current != "flaky":
+                entries.append(_playwright_key(lines[end]))
+        else:
+            break
+        end += 1
+    failed: int = counts.get("failed", 0) + counts.get("interrupted", 0)
+    skipped: int = counts.get("skipped", 0) + counts.get("did not run", 0)
+    summary: Summary = Summary(sum(counts.values()), failed, outside, skipped, seconds,
+                               playwright_failures(lines[start:index], entries, root),
+                               failed_status=bool(failed or outside), flaky=counts.get("flaky", 0))
+    return summary, end
+
+
 def summaries(
     output: str,
     root: Path
 ) -> list[Summary]:
-    """Return the pytest, unittest and Karma summaries of ``output``, in order, each with the failures printed after
-    the previous one."""
+    """Return the pytest, unittest, Karma, ``flutter test``, Vitest and Playwright (``list`` reporter) summaries of
+    ``output``, in order, each with the failures printed after the previous one."""
     lines: list[str] = output_lines(output)
     found: list[Summary] = []
     start: int = 0
     index: int = 0
+    running: int = -1  # the last "Running <n> tests using <w> workers" line of Playwright
     while index < len(lines):
         line: str = lines[index]
         pytest: re.Match[str] | None = _PYTEST_SUMMARY.fullmatch(line)
         ran: re.Match[str] | None = _UNITTEST_RAN.fullmatch(line)
         karma: re.Match[str] | None = _KARMA_TOTAL.fullmatch(line)
+        flutter: re.Match[str] | None = _FLUTTER_PROGRESS.fullmatch(line)
+        if flutter and flutter["text"] not in _FLUTTER_END:
+            flutter = None
+        vitest: re.Match[str] | None = _VITEST_TESTS.fullmatch(line) if index else None
+        files: re.Match[str] | None = _VITEST_FILES.fullmatch(lines[index - 1]) if vitest else None
+        if _PLAYWRIGHT_RUNNING.fullmatch(line):
+            running = index
+        playwright: bool = running >= start and bool(_PLAYWRIGHT_COUNT.fullmatch(line))
         if pytest:
             counts: dict[str, int] = {}
             for part in re.findall(r"(\d+) (\w+)", pytest["counts"]):
@@ -466,6 +727,42 @@ def summaries(
                 summary.failures = karma_failures(lines[start:index + 1], executed["browser"], root)
                 found.append(summary)
                 start = index + 1
+        elif flutter:
+            failed: int = int(flutter["failed"] or 0)
+            skipped: int = int(flutter["skipped"] or 0)
+            failures, loads = flutter_failures(lines[start:index + 1], root)
+            summary = Summary(int(flutter["passed"]) + skipped + failed, max(failed - loads, 0), loads, skipped,
+                              f"{int(flutter['mins']) * 60 + int(flutter['secs'])}s",
+                              failures, failed_status=flutter["text"] == "Some tests failed.")
+            found.append(summary)
+            start = index + 1
+        elif vitest and files:
+            duration: re.Match[str] | None = None
+            unhandled: int = 0
+            end = index + 1
+            while end < len(lines) and end <= index + 4:  # "Type Errors", "Errors", "Start at", then "Duration"
+                duration = _VITEST_DURATION.fullmatch(lines[end])
+                if duration:
+                    break
+                caught: re.Match[str] | None = _VITEST_ERRORS.fullmatch(lines[end])
+                unhandled += int(caught["errors"]) if caught else 0
+                end += 1
+            if duration:
+                tests: dict[str, int] = {word: int(number) for number, word in re.findall(r"(\d+) ([a-z]+)",
+                                                                                          vitest["counts"] or "")}
+                failed_files: int = sum(int(number) for number in re.findall(r"(\d+) failed", files["counts"]))
+                failures, whole = vitest_failures(lines[start:index + 1], root)
+                summary = Summary(int(vitest["total"] or 0), tests.get("failed", 0),
+                                  min(whole, failed_files) + unhandled, tests.get("skipped", 0) + tests.get("todo", 0),
+                                  duration["time"], failures, failed_status=bool(failed_files or unhandled))
+                found.append(summary)
+                start = end + 1
+                index = end
+        elif playwright:
+            summary, end = playwright_summary(lines, start, index, root)
+            found.append(summary)
+            start = end
+            index = end - 1
         index += 1
     return found
 
@@ -498,16 +795,17 @@ def execute(
     command: str,
     shell: str,
     timeout: int,
-    windows: bool
+    windows: bool,
+    cwd: Path
 ) -> tuple[str, int, bool, float]:
-    """Run ``command`` once with ``shell -c`` from the working directory; return its output, exit code, whether it
-    timed out and the seconds it took."""
+    """Run ``command`` once with ``shell -c`` from ``cwd`` (the project root); return its output, exit code, whether
+    it timed out and the seconds it took."""
     options: dict[str, object] = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if windows else {"start_new_session": True}  # type: ignore[attr-defined]
     )
     start: float = time.monotonic()
     process: subprocess.Popen[bytes] = subprocess.Popen(
-        [shell, "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        [shell, "-c", command], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         **options  # type: ignore[arg-type]
     )
     timed_out: bool = False
@@ -569,6 +867,8 @@ def report(
         if timed_out:
             head.append(f"Totals: timeout after {timeout} s")
         else:
+            if len(found) == 1 and not found[0].time:
+                found[0].time = _seconds(elapsed)  # Playwright without "passed (<t>)": the measured time
             head.append(f"Totals: {(found[0] if len(found) == 1 else _merged(found, elapsed)).text()}")
     else:
         rows: list[str] | None = (
@@ -581,6 +881,9 @@ def report(
             head += ["Totals:", *rows]
             if timed_out and not any("timeout after" in row for row in rows):
                 note = f"Note: timeout after {timeout} s"
+    flaky: int = sum(summary.flaky for summary in found)
+    if flaky:
+        note = f"{note or 'Note:'}{';' if note else ''} {flaky} flaky (passed on retry)"
     tail: list[str] = [note] if note else []
     if not failures:
         return head + ["Failures: none"] + tail
@@ -624,7 +927,7 @@ def main(argv: list[str]) -> int:
     """Run the mode of ``argv``, print the report and return the exit code."""
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     windows: bool = os.name == "nt"
-    root: Path = Path.cwd()
+    root: Path = upper_drive(Path.cwd()) if windows else Path.cwd()
     try:
         mode, paths, timeout = parse_args(argv)
         command: str = " ".join([contract_command(root, KEYS[mode]), *paths])
@@ -634,7 +937,7 @@ def main(argv: list[str]) -> int:
     except Stop as stop:
         print("\n".join(stop.lines))
         return stop.code
-    output, code, timed_out, elapsed = execute(command, shell, timeout, windows)
+    output, code, timed_out, elapsed = execute(command, shell, timeout, windows, root)
     print("\n".join(report(command, output, code, timed_out, elapsed, timeout, root)))
     return TIMEOUT_EXIT if timed_out else code
 

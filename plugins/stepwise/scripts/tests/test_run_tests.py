@@ -5,7 +5,12 @@ root of each capture is written as ``{ROOT}``, and ``emit.py`` puts the temporar
 the frames of the capture fall inside the project the script reads. ``karma_*.txt`` are real outputs of Karma 6.4.4
 (Angular 18.2.8, CLI 18.2.9, Chrome Headless 157, Windows), from temporary specs. The ``ESC`` byte of an ANSI code is
 written as ``{ESC}`` (``karma_*.txt``, and ``pytest_color_*.txt``: ``--color=yes`` and its plain pair, from the same
-suite), and ``emit.py`` puts the byte back.
+suite), and ``emit.py`` puts the byte back. ``flutter_*.txt`` are real outputs of ``flutter test`` (Flutter 3.44.0,
+Dart 3.12.0, Windows, through a pipe: no ANSI), from temporary tests; the blank lines of their error blocks lose the
+two spaces Flutter prints, which the script strips anyway. ``vitest_*.txt`` are real outputs of Vitest 5.1.1 (default
+reporter, Node 24, Windows, through a pipe: no ANSI), from temporary tests, and ``playwright_*.txt`` of Playwright
+1.65.1 (``list`` reporter, Chromium, through a pipe), from a temporary config and specs with ``page.setContent``, no
+``globalSetup`` or ``webServer``.
 
 Standard library only (``unittest``). From the root of this repository::
 
@@ -111,15 +116,29 @@ class ProjectCase(unittest.TestCase):
         lines += ["- Base branch: develop", "", "## Other", "- Tests (full): ignored"]
         (self.root / "CLAUDE.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    def variant(
+        self,
+        name: str,
+        old: str,
+        new: str
+    ) -> str:
+        """Write ``variant.txt``: the fixture ``name`` with ``old`` replaced by ``new`` (``new`` empty drops it)."""
+        text: str = (FIXTURES / name).read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        (self.root / "variant.txt").write_text(text.replace(old, new), encoding="utf-8")
+        return "variant.txt"
+
     def run_script(
         self,
         *args: str,
-        env: dict[str, str] | None = None
+        env: dict[str, str] | None = None,
+        cwd: str | None = None
     ) -> tuple[list[str], int]:
-        """Run the script in the project; return its output lines (UTF-8, at most 10) and its exit code."""
+        """Run the script in the project (or in ``cwd``, the same folder spelled another way); return its output lines
+        (UTF-8, at most 10) and its exit code."""
         result: subprocess.CompletedProcess[bytes] = subprocess.run(
             [sys.executable, str(SCRIPT), *args],
-            cwd=self.root,
+            cwd=self.root if cwd is None else cwd,
             capture_output=True,
             env=os.environ.copy() if env is None else env,
             timeout=120
@@ -306,18 +325,6 @@ class AnsiTests(ProjectCase):
 class KarmaTests(ProjectCase):
     """Karma summaries, its failures and lines that only look like them."""
 
-    def variant(
-        self,
-        name: str,
-        old: str,
-        new: str
-    ) -> str:
-        """Write ``variant.txt``: the fixture ``name`` with ``old`` replaced by ``new`` (``new`` empty drops it)."""
-        text: str = (FIXTURES / name).read_text(encoding="utf-8")
-        self.assertIn(old, text)
-        (self.root / "variant.txt").write_text(text.replace(old, new), encoding="utf-8")
-        return "variant.txt"
-
     def test_green(self) -> None:
         self.contract(full=emit("karma_ok.txt"))
         lines, code = self.run_script("full")
@@ -406,6 +413,370 @@ class KarmaTests(ProjectCase):
             self.contract(full=emit(name))
             lines, _ = self.run_script("full")
             self.assertEqual(lines[1], "Totals: not available (exit 0)", lookalike)
+
+
+class FlutterTests(ProjectCase):
+    """``release-2.2.0`` CA-4 to CA-7: ``flutter test`` summaries, its failures and lines that only look like them."""
+
+    FAILURE: str = ("- test/tmp_capture/tmp_fail_test.dart::tmp capture fails on purpose — "
+                    "test/tmp_capture/tmp_fail_test.dart:10: Expected: <2>")
+
+    def test_green(self) -> None:
+        """CA-4: ``+<p> ~<s>``, with the skipped test in the total and ``MM:SS`` in seconds."""
+        self.contract(full=emit("flutter_ok.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines, [
+            f"Command: {emit('flutter_ok.txt')}",
+            "Totals: 2 total, 0 failed, 0 errors, 1 skipped in 0s",
+            "Failures: none",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_minutes_and_seconds(self) -> None:
+        """CA-4: the minutes have two digits or more (``80:05`` after an hour)."""
+        for clock, seconds in (("05:17", "317s"), ("80:05", "4805s")):
+            name: str = self.variant("flutter_ok.txt", "00:00 +1 ~1: All tests passed!",
+                                     f"{clock} +1 ~1: All tests passed!")
+            self.contract(full=emit(name))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[1], f"Totals: 2 total, 0 failed, 0 errors, 1 skipped in {seconds}", clock)
+
+    def test_all_skipped(self) -> None:
+        """CA-4: ``+0 ~<s>: All tests skipped.`` is a green summary (measured in Flutter 3.44.0)."""
+        self.contract(full=emit("flutter_skip.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], ["Totals: 2 total, 0 failed, 0 errors, 2 skipped in 0s", "Failures: none"])
+        self.assertEqual(code, 0)
+
+    def test_failure(self) -> None:
+        """CA-5: ``+<p> ~<s> -<f>``, and the failing test with its file, its frame in the project and its error."""
+        self.contract(full=emit("flutter_fail.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], ["Totals: 4 total, 1 failed, 0 errors, 1 skipped in 0s", "Failures:", self.FAILURE])
+        self.assertEqual(code, 1)
+
+    def test_failure_of_a_single_file(self) -> None:
+        """CA-5: with one file, ``flutter test`` does not print its path before the test; the frame gives it."""
+        name: str = self.variant("flutter_fail.txt", "{ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails on "
+                                 "purpose [E]", "tmp capture fails on purpose [E]")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[-1], self.FAILURE)
+
+    def test_failure_without_a_frame_in_the_project(self) -> None:
+        """CA-5: frames of ``package:`` and ``dart:`` are not locations."""
+        name: str = self.variant("flutter_fail.txt", "  test\\tmp_capture\\tmp_fail_test.dart 10:7            "
+                                 "main.<fn>.<fn>\n", "")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[-1], "- test/tmp_capture/tmp_fail_test.dart::tmp capture fails on purpose — Expected: <2>")
+
+    def test_test_name_with_dart_and_colon(self) -> None:
+        """CA-5: with one file, a name holding ``.dart: `` is not read as a file unless it starts with an absolute
+        path, as ``flutter test`` prints it."""
+        for test in ("parses config.dart: empty", "parses lib/config.dart: empty"):
+            name: str = self.variant("flutter_fail.txt", "{ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails "
+                                     "on purpose [E]", f"{test} [E]")
+            self.contract(full=emit(name, 1))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[-1], f"- test/tmp_capture/tmp_fail_test.dart::{test} — "
+                                        "test/tmp_capture/tmp_fail_test.dart:10: Expected: <2>", test)
+
+    def test_file_that_does_not_load(self) -> None:
+        """CA-6: a file that does not compile is one error, not a failed test, and the failure names it."""
+        self.contract(full=emit("flutter_load.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 3 total, 0 failed, 1 errors, 1 skipped in 0s",
+            "Failures:",
+            "- loading test/tmp_capture/tmp_load_test.dart — test/tmp_capture/tmp_load_test.dart:5: "
+            "Error: A value of type 'String' can't be assigned to a variable of type 'int'.",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_test_named_loading_is_a_failure(self) -> None:
+        """CA-6: with one file, a failing test whose name starts with ``loading `` is a failed test, not a file that
+        did not load."""
+        name: str = self.variant("flutter_fail.txt", "{ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails on "
+                                 "purpose [E]", "loading spinner shows [E]")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 4 total, 1 failed, 0 errors, 1 skipped in 0s",
+            "Failures:",
+            "- test/tmp_capture/tmp_fail_test.dart::loading spinner shows — "
+            "test/tmp_capture/tmp_fail_test.dart:10: Expected: <2>",
+        ])
+
+    def test_two_files_that_do_not_load_in_a_row(self) -> None:
+        """CA-6: each file takes the compile error of its own block, not the one of the file before it."""
+        text: str = (FIXTURES / "flutter_load.txt").read_text(encoding="utf-8")
+        second: str = (
+            "00:00 +0 -2: loading {ROOT}/test/tmp_capture/tmp_other_test.dart [E]\n"
+            '  Failed to load "{ROOT}/test/tmp_capture/tmp_other_test.dart":\n'
+            "  Compilation failed for testPath={ROOT}/test/tmp_capture/tmp_other_test.dart: "
+            "test/tmp_capture/tmp_other_test.dart:9:3: Error: Expected ';' after this.\n"
+        )
+        passes: str = "00:00 +0 -1: {ROOT}/test/tmp_capture/tmp_ok_test.dart: tmp capture passes\n"
+        self.assertIn(passes, text)
+        text = text.replace(passes, second + passes)
+        text = text.replace("+1 ~1 -1: Some tests failed.", "+1 ~1 -2: Some tests failed.")
+        (self.root / "variant.txt").write_text(text, encoding="utf-8")
+        self.contract(full=emit("variant.txt", 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 4 total, 0 failed, 2 errors, 1 skipped in 0s",
+            "Failures:",
+            "- loading test/tmp_capture/tmp_load_test.dart — test/tmp_capture/tmp_load_test.dart:5: "
+            "Error: A value of type 'String' can't be assigned to a variable of type 'int'.",
+            "- loading test/tmp_capture/tmp_other_test.dart — test/tmp_capture/tmp_other_test.dart:9: "
+            "Error: Expected ';' after this.",
+        ])
+
+    def test_lookalike_lines_are_not_flutter(self) -> None:
+        """CA-7: a progress line, a summary without time or with a one-digit minute, and other endings."""
+        for lookalike in ("00:01 +3: tmp capture passes", "+1 ~1: All tests passed!", "+3 -1: Some tests failed.",
+                          "0:00 +1 ~1: All tests passed!", "00:00 +1 ~1: All tests passed",
+                          "00:00 +1 ~1: Some tests passed!"):
+            name: str = self.variant("flutter_ok.txt", "00:00 +1 ~1: All tests passed!", lookalike)
+            self.contract(full=emit(name))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[1], "Totals: not available (exit 0)", lookalike)
+
+
+class VitestTests(ProjectCase):
+    """``release-2.2.0`` CA-9 to CA-12: Vitest summaries, its failures and lines that only look like them."""
+
+    FAILURE: str = ("- tests/tmp-capture/fail.test.ts > tmp capture > fails on purpose — "
+                    "tests/tmp-capture/fail.test.ts:9: AssertionError: expected 1 to be 2 // Object.is equality")
+
+    def test_green(self) -> None:
+        """CA-9: the total in brackets of ``Tests``, skipped + todo, and the first value of ``Duration``."""
+        self.contract(full=emit("vitest_ok.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines, [
+            f"Command: {emit('vitest_ok.txt')}",
+            "Totals: 3 total, 0 failed, 0 errors, 2 skipped in 1.67s",
+            "Failures: none",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_failure(self) -> None:
+        """CA-10: the failing test, its first location in the project and its error; ``Duration`` in ``ms``."""
+        self.contract(full=emit("vitest_fail.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 5 total, 1 failed, 0 errors, 2 skipped in 985ms",
+            "Failures:",
+            self.FAILURE,
+        ])
+        self.assertEqual(code, 1)
+
+    def test_location_skips_node_modules(self) -> None:
+        """CA-10: a location in ``node_modules`` is not the test's."""
+        name: str = self.variant("vitest_fail.txt", " ❯ tests/tmp-capture/fail.test.ts:9:15\n",
+                                 " ❯ node_modules/@vitest/expect/dist/index.js:1:1\n")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[-1], "- tests/tmp-capture/fail.test.ts > tmp capture > fails on purpose — "
+                                    "AssertionError: expected 1 to be 2 // Object.is equality")
+
+    def test_frame_with_a_function_name(self) -> None:
+        """CA-10: ``❯ <function> <path>:<line>:<col>`` gives ``<path>``, not ``<function> <path>`` (measured in
+        Vitest 5.1.1)."""
+        self.contract(full=emit("vitest_frame.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 1 total, 1 failed, 0 errors, 0 skipped in 1.80s",
+            "Failures:",
+            "- tests/tmp-capture/frame.test.ts > tmp capture > calls a helper that throws — "
+            "tests/tmp-capture/helper.ts:2: Error: boom from helper",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_file_without_suite(self) -> None:
+        """CA-11: ``Tests  no tests`` and a file that ran no test: one error, and the failure names the file."""
+        self.contract(full=emit("vitest_nosuite.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:3], ["Totals: 0 total, 0 failed, 1 errors, 0 skipped in 795ms", "Failures:"])
+        error: str = "- tests/tmp-capture/nosuite.test.ts — Error: No test suite found in file "
+        self.assertTrue(lines[3].startswith(error), lines)
+        self.assertEqual(len(lines), 4)
+        self.assertNotEqual(code, 0)
+
+    def test_unhandled_errors(self) -> None:
+        """CA-11: ``Errors  <n> error(s)``: Vitest exits with 1 though every test passed; each one is an error and
+        the command failed, so a chain stops there (measured in Vitest 5.1.1)."""
+        self.contract(full=emit("vitest_unhandled.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], ["Totals: 1 total, 0 failed, 1 errors, 0 skipped in 909ms", "Failures: none"])
+        self.assertEqual(code, 1)
+        first, second = emit("vitest_unhandled.txt", 1), emit("unittest_ok.txt")
+        self.contract(full=f"{first} && {second}")
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1:4], [
+            "Totals:",
+            f"- {first}: 1 total, 0 failed, 1 errors, 0 skipped in 909ms",
+            f"- {second}: not run ({first} failed)",
+        ])
+
+    def test_file_without_suite_in_a_project(self) -> None:
+        """CA-11: with Vitest ``projects``, the header starts with ``|<project>| `` and the file still counts."""
+        name: str = self.variant("vitest_nosuite.txt", " FAIL  tests/tmp-capture/nosuite.test.ts [",
+                                 " FAIL  |web| tests/tmp-capture/nosuite.test.ts [")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1], "Totals: 0 total, 0 failed, 1 errors, 0 skipped in 795ms")
+
+    def test_type_errors_and_errors_before_duration(self) -> None:
+        """CA-11: ``Type Errors`` and ``Errors`` between ``Tests`` and ``Duration`` keep the summary."""
+        tests: str = "      Tests  1 passed | 1 skipped | 1 todo (3)\n"
+        name: str = self.variant("vitest_ok.txt", tests, tests + " Type Errors  no errors\n     Errors  1 error\n")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1], "Totals: 3 total, 0 failed, 1 errors, 2 skipped in 1.67s")
+
+    def test_lookalike_lines_are_not_vitest(self) -> None:
+        """CA-12: ``Tests`` without its total, ``Test Files`` alone, and ``Tests`` without ``Test Files`` before it."""
+        tests: str = "      Tests  1 passed | 1 skipped | 1 todo (3)\n"
+        for old, new in ((tests, "      Tests  3 passed\n"), (tests, ""), (" Test Files  1 passed (1)\n", "")):
+            name: str = self.variant("vitest_ok.txt", old, new)
+            self.contract(full=emit(name))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[1], "Totals: not available (exit 0)", (old, new))
+
+
+class PlaywrightTests(ProjectCase):
+    """``release-2.2.0`` CA-13 to CA-17: Playwright summaries (``list`` reporter), its failures, the flaky note and
+    chains with Vitest."""
+
+    def test_green(self) -> None:
+        """CA-13: the sum of the counts, the skipped ones and the time of ``passed (<t>)`` in seconds."""
+        self.contract(full=emit("playwright_ok.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines, [
+            f"Command: {emit('playwright_ok.txt')}",
+            "Totals: 2 total, 0 failed, 0 errors, 1 skipped in 5.9s",
+            "Failures: none",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_time_units(self) -> None:
+        """CA-13: ``ms``, ``s``, ``m`` and ``h`` in seconds."""
+        for time, seconds in (("950ms", "0.95s"), ("1.4m", "84s"), ("1h", "3600s")):
+            name: str = self.variant("playwright_ok.txt", "1 passed (5.9s)", f"1 passed ({time})")
+            self.contract(full=emit(name))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[1], f"Totals: 2 total, 0 failed, 0 errors, 1 skipped in {seconds}", time)
+
+    def test_failure(self) -> None:
+        """CA-14: the test's title and ``<spec>:<line>`` (its frame in the project), with its first error line."""
+        self.contract(full=emit("playwright_fail.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 2 total, 1 failed, 0 errors, 0 skipped in 1.5s",
+            "Failures:",
+            "- tests/tmp-pw/fail.spec.ts::tmp capture › fails on purpose — tests/tmp-pw/fail.spec.ts:11: "
+            "Error: expect(received).toBe(expected) // Object.is equality",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_spec_under_test_dir(self) -> None:
+        """CA-14: with ``testDir: './e2e'``, Playwright 1.65.1 still prints the spec relative to the project root, so
+        the test and its frame name the same file (measured)."""
+        self.contract(full=emit("playwright_testdir.txt", 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 2 total, 1 failed, 0 errors, 0 skipped in 1.9s",
+            "Failures:",
+            "- tests/tmp-pw/e2e/login.spec.ts::tmp capture › fails on purpose — tests/tmp-pw/e2e/login.spec.ts:11: "
+            "Error: expect(received).toBe(expected) // Object.is equality",
+        ])
+
+    def test_flaky(self) -> None:
+        """CA-15: a flaky test counts as passed and adds the note."""
+        self.contract(full=emit("playwright_flaky.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 2 total, 0 failed, 0 errors, 0 skipped in 1.4s",
+            "Failures: none",
+            "Note: 1 flaky (passed on retry)",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_flaky_note_joins_another_note(self) -> None:
+        """CA-15: the flaky note is joined with ``; `` to another note."""
+        parts: list[str] = [emit("unittest_ok.txt")] * 6 + [emit("playwright_flaky.txt")]
+        self.contract(full=" && ".join(parts))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[-1], "Note: per-command totals not available; 1 flaky (passed on retry)")
+
+    def test_no_test_passed(self) -> None:
+        """CA-16: without ``passed (<t>)``, ``did not run`` is skipped and the time is the one the script measured."""
+        self.contract(full=emit("playwright_stop.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertRegex(lines[1], r"^Totals: 3 total, 1 failed, 0 errors, 2 skipped in \d+\.\ds$")
+        self.assertEqual(lines[2:], [
+            "Failures:",
+            "- tests/tmp-pw/stop.spec.ts::tmp capture › fails first — tests/tmp-pw/stop.spec.ts:8: "
+            "Error: expect(received).toBe(expected) // Object.is equality",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_interrupted(self) -> None:
+        """CA-16: ``interrupted`` counts as failed, and its list goes to ``Failures:``."""
+        name: str = self.variant("playwright_fail.txt", "  1 failed\n", "  1 interrupted\n")
+        self.contract(full=emit(name, 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:3], ["Totals: 2 total, 1 failed, 0 errors, 0 skipped in 1.5s", "Failures:"])
+        self.assertTrue(lines[3].startswith("- tests/tmp-pw/fail.spec.ts::tmp capture › fails on purpose — "), lines)
+        self.assertEqual(code, 1)
+
+    def test_errors_outside_tests(self) -> None:
+        """CA-16: ``<n> error was not a part of any test`` (a ``globalTeardown`` that throws) is an error and the
+        command failed, though every test passed (measured in Playwright 1.65.1)."""
+        self.contract(full=emit("playwright_teardown.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], ["Totals: 1 total, 0 failed, 1 errors, 0 skipped in 1s", "Failures: none"])
+        self.assertEqual(code, 1)
+        second: str = emit("unittest_ok.txt")
+        self.contract(full=f"{emit('playwright_teardown.txt', 1)} && {second}")
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[3], f"- {second}: not run ({emit('playwright_teardown.txt', 1)} failed)")
+
+    def test_counts_without_running_line_are_not_playwright(self) -> None:
+        """CA-16: the count block only counts after ``Running <n> tests using <w> workers``."""
+        name: str = self.variant("playwright_ok.txt", "Running 2 tests using 1 worker\n", "")
+        self.contract(full=emit(name))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1], "Totals: not available (exit 0)")
+
+    def test_chain_with_vitest(self) -> None:
+        """CA-17: one row per command; with Vitest red, Playwright is ``not run``; in a chain, a Playwright run
+        without ``passed (<t>)`` has no time (CA-16)."""
+        vitest, playwright = emit("vitest_ok.txt"), emit("playwright_ok.txt")
+        self.contract(full=f"{vitest} && {playwright}")
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals:",
+            f"- {vitest}: 3 total, 0 failed, 0 errors, 2 skipped in 1.67s",
+            f"- {playwright}: 2 total, 0 failed, 0 errors, 1 skipped in 5.9s",
+            "Failures: none",
+        ])
+        self.assertEqual(code, 0)
+        red: str = emit("vitest_fail.txt", 1)
+        self.contract(full=f"{red} && {playwright}")
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:4], [
+            "Totals:",
+            f"- {red}: 5 total, 1 failed, 0 errors, 2 skipped in 985ms",
+            f"- {playwright}: not run ({red} failed)",
+        ])
+        self.assertEqual(code, 1)
+        stop: str = emit("playwright_stop.txt", 1)
+        self.contract(full=f"{vitest} && {stop}")
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[3], f"- {stop}: 3 total, 1 failed, 0 errors, 2 skipped in n/a")
 
 
 class ChainTests(ProjectCase):
@@ -645,6 +1016,55 @@ class ShellTests(unittest.TestCase):
     def test_never_from_path(self) -> None:
         self.assertIsNone(self.choose(PATH=os.pathsep.join([str(self.wsl.parent), str(self.git_bash.parent)])))
 
+    def test_bash_from_git_cmd(self) -> None:
+        """``release-2.2.0`` CA-2: ``<Git>\\cmd\\git.exe`` gives ``<Git>\\bin\\bash.exe``."""
+        git: Path = self.file("Git/cmd/git.exe")
+        self.assertEqual(self.choose(PATH=os.pathsep.join([str(self.wsl.parent), str(git.parent)])),
+                         str(self.git_bash))
+
+    def test_bash_from_git_mingw64(self) -> None:
+        """``release-2.2.0`` CA-2: ``<Git>\\mingw64\\bin\\git.exe`` gives ``<Git>\\bin\\bash.exe``."""
+        git: Path = self.file("Git/mingw64/bin/git.exe")
+        self.assertEqual(self.choose(PATH=str(git.parent)), str(self.git_bash))
+
+    def test_variables_win_over_git(self) -> None:
+        """``release-2.2.0`` CA-3: ``CLAUDE_CODE_GIT_BASH_PATH`` and ``SHELL`` keep their order, before ``git``."""
+        git: Path = self.file("Git/cmd/git.exe")
+        other: Path = self.file("Other/bin/bash.exe")
+        self.assertEqual(self.choose(CLAUDE_CODE_GIT_BASH_PATH=str(other), PATH=str(git.parent)), str(other))
+        self.assertEqual(self.choose(SHELL=str(other), PATH=str(git.parent)), str(other))
+
+    def test_bash_from_git_must_exist(self) -> None:
+        """``release-2.2.0`` CA-3: a ``git`` without ``bin\\bash.exe`` next to it gives no shell."""
+        git: Path = self.file("NoBash/cmd/git.exe")
+        self.assertIsNone(self.choose(PATH=str(git.parent)))
+
+    def test_bash_from_git_unknown_layout(self) -> None:
+        """``release-2.2.0`` CA-3: a ``git.exe`` outside ``cmd`` or ``mingw64\\bin`` gives no shell, even with a
+        ``bash.exe`` beside it (that would be ``bash`` from the ``PATH``)."""
+        git: Path = self.file("Git/bin/git.exe")
+        self.assertIsNone(self.choose(PATH=str(git.parent)))
+
+    def test_bash_from_git_not_in_system_folders(self) -> None:
+        """``release-2.2.0`` CA-3: the derived ``bash.exe`` goes through the same exclusions (``WindowsApps``, and
+        ``System32`` and the rest through ``_system_shell``)."""
+        apps: Path = self.file("WindowsApps/Git/cmd/git.exe")
+        self.file("WindowsApps/Git/bin/bash.exe")
+        self.assertIsNone(self.choose(PATH=str(apps.parent)))
+        git: Path = self.file("Git/cmd/git.exe")
+        original = self.module._system_shell
+        self.module._system_shell = lambda path, env: path == self.git_bash or original(path, env)
+        try:
+            self.assertIsNone(self.choose(PATH=str(git.parent)))
+        finally:
+            self.module._system_shell = original
+
+    def test_upper_drive(self) -> None:
+        """``release-2.2.0`` CA-1 on any system: only a lowercase drive letter changes."""
+        self.assertEqual(str(self.module.upper_drive(Path("c:/x/y"))), str(Path("C:/x/y")))
+        for path in (Path("C:/x"), Path("/home/x"), Path("//server/share/x"), Path("relative/x")):
+            self.assertEqual(self.module.upper_drive(path), path)
+
     def test_posix(self) -> None:
         self.assertEqual(self.module.choose_shell({"SHELL": str(self.shell)}, windows=False), str(self.shell))
         self.assertEqual(self.module.choose_shell({}, windows=False), "/bin/sh")
@@ -660,15 +1080,55 @@ class WindowsShellTests(ProjectCase):
         self.assertEqual(code, 0)
         self.assertRegex("\n".join(lines[3:]), r"MINGW|MSYS")
 
-    def test_shell_not_found(self) -> None:
-        self.contract(full=f'"{PY}" touch.py')
-        env: dict[str, str] = {
+    @staticmethod
+    def without_shell_variables() -> dict[str, str]:
+        """Return the environment without ``SHELL`` and ``CLAUDE_CODE_GIT_BASH_PATH``."""
+        return {
             key: value for key, value in os.environ.items() if key.upper() not in ("SHELL", "CLAUDE_CODE_GIT_BASH_PATH")
         }
+
+    def test_shell_not_found(self) -> None:
+        """Also ``release-2.2.0`` CA-3: without the variables and without ``git`` in the ``PATH``."""
+        self.contract(full=f'"{PY}" touch.py')
+        env: dict[str, str] = self.without_shell_variables()
+        env["PATH"] = os.pathsep.join(
+            folder for folder in env.get("PATH", "").split(os.pathsep) if not (Path(folder) / "git.exe").is_file()
+        )
         lines, code = self.run_script("full", env=env)
         self.assertEqual(lines, ["shell not found"])
         self.assertEqual(code, 2)
         self.assertFalse((self.root / "ran.txt").exists())
+
+    @unittest.skipUnless(Path(load_module().git_bash(dict(os.environ)) or "missing").is_file(),
+                         "the first git.exe of the PATH is not a Git for Windows with bin\\bash.exe")
+    def test_git_bash_from_git(self) -> None:
+        """``release-2.2.0`` CA-2: without the variables, the ``bash.exe`` of the ``git`` in the ``PATH`` runs it."""
+        self.contract(full="uname -s")
+        lines, code = self.run_script("full", env=self.without_shell_variables())
+        self.assertEqual(code, 0, lines)
+        self.assertRegex("\n".join(lines[3:]), r"MINGW|MSYS")
+
+    def lowercase_root(self) -> str:
+        """Return the project root with its drive letter in lowercase (``c:\\...``)."""
+        text: str = str(self.root)
+        self.assertRegex(text, r"^[A-Za-z]:\\")
+        return text[0].lower() + text[1:]
+
+    def test_runs_with_uppercase_drive(self) -> None:
+        """``release-2.2.0`` CA-1: from ``c:\\...``, the command runs in ``C:\\...``."""
+        self.contract(full=f'"{PY}" -c "import os; print(os.getcwd())"')
+        lines, code = self.run_script("full", cwd=self.lowercase_root())
+        self.assertEqual(code, 0)
+        printed: str = lines[-1]
+        self.assertEqual(printed[0], printed[0].upper(), lines)
+        self.assertEqual(printed.lower(), str(self.root).lower())
+
+    def test_failures_relative_with_lowercase_drive(self) -> None:
+        """``release-2.2.0`` CA-1: the failures of a pytest fixture keep their paths relative to the root."""
+        self.contract(full=emit("pytest_q_fail.txt", 1))
+        expected: tuple[list[str], int] = self.run_script("full")
+        self.assertIn("- tests/test_sample.py::test_fail — tests/test_sample.py:15: assert 1 == 2", expected[0])
+        self.assertEqual(self.run_script("full", cwd=self.lowercase_root()), expected)
 
 
 class RetiredKeyTests(ProjectCase):

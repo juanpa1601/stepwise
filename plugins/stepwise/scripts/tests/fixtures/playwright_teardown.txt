@@ -1,0 +1,17 @@
+
+Running 1 test using 1 worker
+
+  ok 1 [chromium] › tests\tmp-pw\teardown\ok.spec.ts:4:3 › tmp capture › passes (162ms)
+Error: teardown boom
+
+   at global-teardown.ts:2
+
+  1 | export default async function globalTeardown(): Promise<void> {
+> 2 |   throw new Error('teardown boom')
+    |         ^
+  3 | }
+  4 |
+    at globalTeardown ({ROOT}\tests\tmp-pw\teardown\global-teardown.ts:2:9)
+
+  1 passed (1.0s)
+  1 error was not a part of any test, see above for details
