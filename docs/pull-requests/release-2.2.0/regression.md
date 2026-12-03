@@ -14,3 +14,4 @@
 - **Ejecutó:** segundo plano (`run_tests.py full --timeout 3600`)
 - **Fallos preexistentes que se dejaron:** ninguno
 - **Verificaciones después del merge:** ninguna. Quedan 2 verificaciones pendientes del usuario, sin marcar en el PR principal: paso 2, CA-19 (`run_tests.py step` desde PowerShell en un proyecto Flutter y en uno con Vitest) y paso 4, CA-28 (sesión real de `/stepwise:audit pr` y su seguimiento).
+- **Ready sin confirmar:** quedaron sin confirmar las verificaciones del usuario del paso 2 (CA-19) y del paso 4 (CA-28) y la sección "Verificación de instalación" del PR principal; el usuario decidió marcar el PR ready igual y correrlas después, 2026-12-03.
