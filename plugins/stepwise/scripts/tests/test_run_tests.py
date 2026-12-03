@@ -7,7 +7,10 @@ the frames of the capture fall inside the project the script reads. ``karma_*.tx
 written as ``{ESC}`` (``karma_*.txt``, and ``pytest_color_*.txt``: ``--color=yes`` and its plain pair, from the same
 suite), and ``emit.py`` puts the byte back. ``flutter_*.txt`` are real outputs of ``flutter test`` (Flutter 3.44.0,
 Dart 3.12.0, Windows, through a pipe: no ANSI), from temporary tests; the blank lines of their error blocks lose the
-two spaces Flutter prints, which the script strips anyway.
+two spaces Flutter prints, which the script strips anyway. ``vitest_*.txt`` are real outputs of Vitest 5.1.1 (default
+reporter, Node 24, Windows, through a pipe: no ANSI), from temporary tests, and ``playwright_*.txt`` of Playwright
+1.65.1 (``list`` reporter, Chromium, through a pipe), from a temporary config and specs with ``page.setContent``, no
+``globalSetup`` or ``webServer``.
 
 Standard library only (``unittest``). From the root of this repository::
 
@@ -539,6 +542,241 @@ class FlutterTests(ProjectCase):
             self.contract(full=emit(name))
             lines, _ = self.run_script("full")
             self.assertEqual(lines[1], "Totals: not available (exit 0)", lookalike)
+
+
+class VitestTests(ProjectCase):
+    """``release-2.2.0`` CA-9 to CA-12: Vitest summaries, its failures and lines that only look like them."""
+
+    FAILURE: str = ("- tests/tmp-capture/fail.test.ts > tmp capture > fails on purpose — "
+                    "tests/tmp-capture/fail.test.ts:9: AssertionError: expected 1 to be 2 // Object.is equality")
+
+    def test_green(self) -> None:
+        """CA-9: the total in brackets of ``Tests``, skipped + todo, and the first value of ``Duration``."""
+        self.contract(full=emit("vitest_ok.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines, [
+            f"Command: {emit('vitest_ok.txt')}",
+            "Totals: 3 total, 0 failed, 0 errors, 2 skipped in 1.67s",
+            "Failures: none",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_failure(self) -> None:
+        """CA-10: the failing test, its first location in the project and its error; ``Duration`` in ``ms``."""
+        self.contract(full=emit("vitest_fail.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 5 total, 1 failed, 0 errors, 2 skipped in 985ms",
+            "Failures:",
+            self.FAILURE,
+        ])
+        self.assertEqual(code, 1)
+
+    def test_location_skips_node_modules(self) -> None:
+        """CA-10: a location in ``node_modules`` is not the test's."""
+        name: str = self.variant("vitest_fail.txt", " ❯ tests/tmp-capture/fail.test.ts:9:15\n",
+                                 " ❯ node_modules/@vitest/expect/dist/index.js:1:1\n")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[-1], "- tests/tmp-capture/fail.test.ts > tmp capture > fails on purpose — "
+                                    "AssertionError: expected 1 to be 2 // Object.is equality")
+
+    def test_frame_with_a_function_name(self) -> None:
+        """CA-10: ``❯ <function> <path>:<line>:<col>`` gives ``<path>``, not ``<function> <path>`` (measured in
+        Vitest 5.1.1)."""
+        self.contract(full=emit("vitest_frame.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 1 total, 1 failed, 0 errors, 0 skipped in 1.80s",
+            "Failures:",
+            "- tests/tmp-capture/frame.test.ts > tmp capture > calls a helper that throws — "
+            "tests/tmp-capture/helper.ts:2: Error: boom from helper",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_file_without_suite(self) -> None:
+        """CA-11: ``Tests  no tests`` and a file that ran no test: one error, and the failure names the file."""
+        self.contract(full=emit("vitest_nosuite.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:3], ["Totals: 0 total, 0 failed, 1 errors, 0 skipped in 795ms", "Failures:"])
+        error: str = "- tests/tmp-capture/nosuite.test.ts — Error: No test suite found in file "
+        self.assertTrue(lines[3].startswith(error), lines)
+        self.assertEqual(len(lines), 4)
+        self.assertNotEqual(code, 0)
+
+    def test_unhandled_errors(self) -> None:
+        """CA-11: ``Errors  <n> error(s)``: Vitest exits with 1 though every test passed; each one is an error and
+        the command failed, so a chain stops there (measured in Vitest 5.1.1)."""
+        self.contract(full=emit("vitest_unhandled.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], ["Totals: 1 total, 0 failed, 1 errors, 0 skipped in 909ms", "Failures: none"])
+        self.assertEqual(code, 1)
+        first, second = emit("vitest_unhandled.txt", 1), emit("unittest_ok.txt")
+        self.contract(full=f"{first} && {second}")
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1:4], [
+            "Totals:",
+            f"- {first}: 1 total, 0 failed, 1 errors, 0 skipped in 909ms",
+            f"- {second}: not run ({first} failed)",
+        ])
+
+    def test_file_without_suite_in_a_project(self) -> None:
+        """CA-11: with Vitest ``projects``, the header starts with ``|<project>| `` and the file still counts."""
+        name: str = self.variant("vitest_nosuite.txt", " FAIL  tests/tmp-capture/nosuite.test.ts [",
+                                 " FAIL  |web| tests/tmp-capture/nosuite.test.ts [")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1], "Totals: 0 total, 0 failed, 1 errors, 0 skipped in 795ms")
+
+    def test_type_errors_and_errors_before_duration(self) -> None:
+        """CA-11: ``Type Errors`` and ``Errors`` between ``Tests`` and ``Duration`` keep the summary."""
+        tests: str = "      Tests  1 passed | 1 skipped | 1 todo (3)\n"
+        name: str = self.variant("vitest_ok.txt", tests, tests + " Type Errors  no errors\n     Errors  1 error\n")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1], "Totals: 3 total, 0 failed, 1 errors, 2 skipped in 1.67s")
+
+    def test_lookalike_lines_are_not_vitest(self) -> None:
+        """CA-12: ``Tests`` without its total, ``Test Files`` alone, and ``Tests`` without ``Test Files`` before it."""
+        tests: str = "      Tests  1 passed | 1 skipped | 1 todo (3)\n"
+        for old, new in ((tests, "      Tests  3 passed\n"), (tests, ""), (" Test Files  1 passed (1)\n", "")):
+            name: str = self.variant("vitest_ok.txt", old, new)
+            self.contract(full=emit(name))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[1], "Totals: not available (exit 0)", (old, new))
+
+
+class PlaywrightTests(ProjectCase):
+    """``release-2.2.0`` CA-13 to CA-17: Playwright summaries (``list`` reporter), its failures, the flaky note and
+    chains with Vitest."""
+
+    def test_green(self) -> None:
+        """CA-13: the sum of the counts, the skipped ones and the time of ``passed (<t>)`` in seconds."""
+        self.contract(full=emit("playwright_ok.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines, [
+            f"Command: {emit('playwright_ok.txt')}",
+            "Totals: 2 total, 0 failed, 0 errors, 1 skipped in 5.9s",
+            "Failures: none",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_time_units(self) -> None:
+        """CA-13: ``ms``, ``s``, ``m`` and ``h`` in seconds."""
+        for time, seconds in (("950ms", "0.95s"), ("1.4m", "84s"), ("1h", "3600s")):
+            name: str = self.variant("playwright_ok.txt", "1 passed (5.9s)", f"1 passed ({time})")
+            self.contract(full=emit(name))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[1], f"Totals: 2 total, 0 failed, 0 errors, 1 skipped in {seconds}", time)
+
+    def test_failure(self) -> None:
+        """CA-14: the test's title and ``<spec>:<line>`` (its frame in the project), with its first error line."""
+        self.contract(full=emit("playwright_fail.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 2 total, 1 failed, 0 errors, 0 skipped in 1.5s",
+            "Failures:",
+            "- tests/tmp-pw/fail.spec.ts::tmp capture › fails on purpose — tests/tmp-pw/fail.spec.ts:11: "
+            "Error: expect(received).toBe(expected) // Object.is equality",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_spec_under_test_dir(self) -> None:
+        """CA-14: with ``testDir: './e2e'``, Playwright 1.65.1 still prints the spec relative to the project root, so
+        the test and its frame name the same file (measured)."""
+        self.contract(full=emit("playwright_testdir.txt", 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 2 total, 1 failed, 0 errors, 0 skipped in 1.9s",
+            "Failures:",
+            "- tests/tmp-pw/e2e/login.spec.ts::tmp capture › fails on purpose — tests/tmp-pw/e2e/login.spec.ts:11: "
+            "Error: expect(received).toBe(expected) // Object.is equality",
+        ])
+
+    def test_flaky(self) -> None:
+        """CA-15: a flaky test counts as passed and adds the note."""
+        self.contract(full=emit("playwright_flaky.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 2 total, 0 failed, 0 errors, 0 skipped in 1.4s",
+            "Failures: none",
+            "Note: 1 flaky (passed on retry)",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_flaky_note_joins_another_note(self) -> None:
+        """CA-15: the flaky note is joined with ``; `` to another note."""
+        parts: list[str] = [emit("unittest_ok.txt")] * 6 + [emit("playwright_flaky.txt")]
+        self.contract(full=" && ".join(parts))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[-1], "Note: per-command totals not available; 1 flaky (passed on retry)")
+
+    def test_no_test_passed(self) -> None:
+        """CA-16: without ``passed (<t>)``, ``did not run`` is skipped and the time is the one the script measured."""
+        self.contract(full=emit("playwright_stop.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertRegex(lines[1], r"^Totals: 3 total, 1 failed, 0 errors, 2 skipped in \d+\.\ds$")
+        self.assertEqual(lines[2:], [
+            "Failures:",
+            "- tests/tmp-pw/stop.spec.ts::tmp capture › fails first — tests/tmp-pw/stop.spec.ts:8: "
+            "Error: expect(received).toBe(expected) // Object.is equality",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_interrupted(self) -> None:
+        """CA-16: ``interrupted`` counts as failed, and its list goes to ``Failures:``."""
+        name: str = self.variant("playwright_fail.txt", "  1 failed\n", "  1 interrupted\n")
+        self.contract(full=emit(name, 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:3], ["Totals: 2 total, 1 failed, 0 errors, 0 skipped in 1.5s", "Failures:"])
+        self.assertTrue(lines[3].startswith("- tests/tmp-pw/fail.spec.ts::tmp capture › fails on purpose — "), lines)
+        self.assertEqual(code, 1)
+
+    def test_errors_outside_tests(self) -> None:
+        """CA-16: ``<n> error was not a part of any test`` (a ``globalTeardown`` that throws) is an error and the
+        command failed, though every test passed (measured in Playwright 1.65.1)."""
+        self.contract(full=emit("playwright_teardown.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], ["Totals: 1 total, 0 failed, 1 errors, 0 skipped in 1s", "Failures: none"])
+        self.assertEqual(code, 1)
+        second: str = emit("unittest_ok.txt")
+        self.contract(full=f"{emit('playwright_teardown.txt', 1)} && {second}")
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[3], f"- {second}: not run ({emit('playwright_teardown.txt', 1)} failed)")
+
+    def test_counts_without_running_line_are_not_playwright(self) -> None:
+        """CA-16: the count block only counts after ``Running <n> tests using <w> workers``."""
+        name: str = self.variant("playwright_ok.txt", "Running 2 tests using 1 worker\n", "")
+        self.contract(full=emit(name))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1], "Totals: not available (exit 0)")
+
+    def test_chain_with_vitest(self) -> None:
+        """CA-17: one row per command; with Vitest red, Playwright is ``not run``; in a chain, a Playwright run
+        without ``passed (<t>)`` has no time (CA-16)."""
+        vitest, playwright = emit("vitest_ok.txt"), emit("playwright_ok.txt")
+        self.contract(full=f"{vitest} && {playwright}")
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals:",
+            f"- {vitest}: 3 total, 0 failed, 0 errors, 2 skipped in 1.67s",
+            f"- {playwright}: 2 total, 0 failed, 0 errors, 1 skipped in 5.9s",
+            "Failures: none",
+        ])
+        self.assertEqual(code, 0)
+        red: str = emit("vitest_fail.txt", 1)
+        self.contract(full=f"{red} && {playwright}")
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:4], [
+            "Totals:",
+            f"- {red}: 5 total, 1 failed, 0 errors, 2 skipped in 985ms",
+            f"- {playwright}: not run ({red} failed)",
+        ])
+        self.assertEqual(code, 1)
+        stop: str = emit("playwright_stop.txt", 1)
+        self.contract(full=f"{vitest} && {stop}")
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[3], f"- {stop}: 3 total, 1 failed, 0 errors, 2 skipped in n/a")
 
 
 class ChainTests(ProjectCase):
