@@ -4,6 +4,8 @@ Changes to the `stepwise` plugin. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-03
+
 ### Added
 - **`scripts/run_tests.py` reads `flutter test`, Vitest (default reporter) and Playwright (`list` reporter) summaries**, so `Totals:` and `Failures:` are filled instead of generic mode. Flutter: `<MM:SS> +<p> ~<s> -<f>: All tests passed! | All tests skipped. | Some tests failed.`, and a file that doesn't load (`loading <absolute path>.dart`) is an error. Vitest: the `Tests  <counts> (<total>)` line after `Test Files`, `todo` as skipped, a file without a suite and each unhandled error (`Errors  <n>`) as errors, the first value of `Duration`. Playwright: the final count block after `Running <n> tests`, `did not run` as skipped, `interrupted` as failed, errors outside any test (`<n> error was not a part of any test`) as errors, a flaky test as passed with the note `<n> flaky (passed on retry)`, and, when no test passed (no `passed (<t>)` line), the measured time for a single command or `n/a` in a chain. Fixtures are real captures of Flutter 3.44.0, Vitest 5.1.1 and Playwright 1.65.1.
 - **`/audit pr <num>` works on the PR's code locally:** with the PR open, from the same repo, not touching Claude Code configuration (`.claude/` at any level, `.mcp.json`, any `CLAUDE.md` or `CLAUDE.local.md`), with its whole list of paths (`changedFiles` matches the files read), no path ignored locally (among the PR's paths and among the files the switch changes from the current branch) and no changes to tracked files, it runs `git fetch origin <headRefName>` and, only if `origin/<headRefName>` is `headRefOid`, `git switch --detach <headRefOid>` with an empty `core.hooksPath` (no local branch created or moved, and no git hook of the PR runs), and reads the code locally only if `HEAD` is `headRefOid` (`code-reviewer` too, with the new `checkout: <sha>` input). It runs the test files the PR changes with `test-runner step` only after the user's yes to the exact list, and not if the checkout's `Tests (step)` line differs from the session's; it reads the PR's paths with `pulls/<num>/files --paginate` (past 100 files, with renames' old names), saves the PR's ADR outside the repo, and goes back to the original branch before showing the draft. With changes in the tree it stops; with a fork, a closed or merged PR, a PR that touches that configuration or an ignored path, or a checkout that doesn't match, it reads from GitHub as before. `pr` now also requires `Tests (step)` and `Traceability`.
@@ -52,7 +54,8 @@ First public release.
 - **Manual criteria** `(manual: <motivo>)`, projects without tests (`none`) and `después del merge` verifications.
 - **The `ask` rule list** in `references/ask-rules.json`, which `/check` compares with the project's `.claude/settings.json`.
 
-[Unreleased]: https://github.com/juanpa1601/stepwise/compare/stepwise--v2.1.0...main
+[Unreleased]: https://github.com/juanpa1601/stepwise/compare/stepwise--v2.2.0...main
+[2.2.0]: https://github.com/juanpa1601/stepwise/compare/stepwise--v2.1.0...stepwise--v2.2.0
 [2.1.0]: https://github.com/juanpa1601/stepwise/compare/stepwise--v2.0.0...stepwise--v2.1.0
 [2.0.0]: https://github.com/juanpa1601/stepwise/compare/stepwise--v1.1.0...stepwise--v2.0.0
 [1.1.0]: https://github.com/juanpa1601/stepwise/compare/stepwise--v1.0.0...stepwise--v1.1.0
