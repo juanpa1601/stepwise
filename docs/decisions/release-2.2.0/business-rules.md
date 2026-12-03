@@ -21,9 +21,10 @@ El objetivo es publicar `2.2.0`: `run_tests.py` lee los tres runners y corre bie
 - **CA-3:** Dado un `bash.exe` derivado que no existe o que cae en `System32`, `SysWOW64`, `Sysnative` o `WindowsApps`, un `git.exe` fuera de `cmd` o `mingw64\bin`, o ningún `git` en el `PATH`, cuando se elige el shell, entonces da `shell not found` (salida 2). `CLAUDE_CODE_GIT_BASH_PATH` y `SHELL` válidos ganan, en el orden de hoy; nunca se toma `bash` del `PATH`.
 - **CA-4:** Dados `flutter_ok.txt` y `flutter_skip.txt` (salen con 0), cuando corre `full`, entonces sale con 0, `Totals:` da `<p+s> total, 0 failed, 0 errors, <s> skipped in <t>s` (`MM:SS` en segundos, también con más de 60 minutos) y `Failures: none`.
 - **CA-5:** Dado `flutter_fail.txt` (sale con 1), cuando corre, entonces `Totals:` da `1 failed` y `Failures:` trae `- <ruta>::<nombre> — <ruta>:<línea>: <primera línea del error>`, con la ruta del frame del proyecto (no `package:` ni `dart:`), también con un solo archivo.
-- **CA-6:** Dado `flutter_load.txt` (un archivo que no compila), cuando corre, entonces `Totals:` da `1 errors` y `Failures:` nombra el archivo con su propio error de compilación.
+- **CA-6:** Dado `flutter_load.txt` (un archivo que no compila), cuando corre, entonces `Totals:` da `1 errors` y `Failures:` nombra el archivo con su propio error de compilación. Solo `loading <ruta absoluta>.dart [E]` es un archivo que no cargó: un test que falla y cuyo nombre empieza por `loading ` es un fallo.
 - **CA-7:** Dadas líneas parecidas (el progreso `00:01 +3: <test>`, un resumen sin tiempo o con minuto de un dígito), cuando corre, entonces no se leen como `flutter test`.
-- **CA-8:** Dado el paso 1 hecho, cuando corre `Tests (full)`, entonces pasa con `2.2.0` en `plugin.json` y en `tests/test_plugin_version.py:257`, y `[Unreleased]` trae la viñeta `Fixed` (Windows).
+- **CA-8:** Dado el paso 1 hecho, cuando corren sus tests, entonces pasan con `2.2.0` en `plugin.json` y en `tests/test_plugin_version.py:257` (`Tests (full)` lo corre `/regression`, CA-29).
+- **CA-31 (manual: documentación):** Dado el paso 1 hecho, cuando se lee `CHANGELOG.md`, entonces `[Unreleased]` trae la viñeta `Fixed` del arreglo de Windows de `run_tests.py`.
 
 **Paso 2: Vitest, Playwright y documentación de los runners**
 - **CA-9:** Dado `vitest_ok.txt` (con `skip` y `todo`, sale con 0), cuando corre, entonces sale con 0 y `Totals:` da el total entre paréntesis de `Tests`, `skipped` = saltados + `todo` y el primer valor de `Duration` en segundos.
@@ -57,7 +58,7 @@ El objetivo es publicar `2.2.0`: `run_tests.py` lee los tres runners y corre bie
 
 ## 3. Reglas de Negocio Clave
 1. **Saneamiento** (usuario, no negociable): igual que en `release-2.1.0`. Nada nombra el repo de origen, su organización, sus proyectos, sus PR, commits, ADR ni CA, rutas locales ni personas, tampoco en docstrings, tests ni fixtures. Los docstrings de los tests citan los CA de este ADR. Las fuentes y los términos están en la memoria privada de Claude, fuera del repo.
-2. **Mismo comportamiento que el origen,** con los nombres de stepwise (`stepwise:code-reviewer`, `stepwise:test-runner`) y los marcadores `<!-- stepwise:audit-pr -->` y `<!-- stepwise:audit-followup -->`. Los textos que escriben las skills (`resuelto en`, `abierto`, `no se puede determinar`, `no verificado con CI`, `seguimiento no publicado`) quedan literales en español.
+2. **Mismo comportamiento que el origen,** con los nombres de stepwise (`stepwise:code-reviewer`, `stepwise:test-runner`) y los marcadores `<!-- stepwise:audit-pr -->` y `<!-- stepwise:audit-followup -->`. Los textos que escriben las skills (`resuelto en`, `abierto`, `no se puede determinar`, `no verificado con CI`, `seguimiento no publicado`) quedan literales en español. Un cambio elegido en la revisión del paso 1 (usuario): en `flutter test`, solo `loading <ruta absoluta>.dart [E]` cuenta como archivo que no cargó (CA-6).
 3. **Se conserva lo propio de stepwise en `run_tests.py`:** los frames con esquema URL (`http:`, `webpack:`) no son ubicaciones del proyecto, y sus tests siguen. El cambio se integra a mano, no se reemplaza el archivo.
 4. **Fixtures:** capturas reales de Flutter 3.44.0, Vitest 5.1.1 y Playwright 1.65.1 en Windows, con la raíz como `{ROOT}`; se traen sin cambios. El docstring de `test_run_tests.py` nombra las versiones, no el proyecto donde se capturaron.
 5. **Reconocimiento:** cada runner se reconoce solo por su línea o bloque de resumen, con `fullmatch` después de quitar ANSI, como Karma; sin él, modo genérico. Cada comando de una cadena aporta un solo resumen.
@@ -90,7 +91,7 @@ El objetivo es publicar `2.2.0`: `run_tests.py` lee los tres runners y corre bie
 - **Sesiones reales pendientes:** CA-19 y CA-28 solo los corre el usuario; si no se corren antes de `/regression`, quedan anotados en el PR principal.
 
 ## 7. Pasos de Implementación
-1. **Paso 1: Windows y `flutter test`** (CA-1 a CA-8, CA-29, CA-30): `run_tests.py` (`main`, `execute`, `choose_shell`, regex y fallos de Flutter), `test_run_tests.py`, `fixtures/flutter_*.txt`, `plugin.json` en `2.2.0`, `tests/test_plugin_version.py:257` y `CHANGELOG.md`.
+1. **Paso 1: Windows y `flutter test`** (CA-1 a CA-8, CA-29 a CA-31): `run_tests.py` (`main`, `execute`, `choose_shell`, regex y fallos de Flutter), `test_run_tests.py`, `fixtures/flutter_*.txt`, `plugin.json` en `2.2.0`, `tests/test_plugin_version.py:257` y `CHANGELOG.md`.
 2. **Paso 2: Vitest, Playwright y documentación de los runners** (CA-9 a CA-19, CA-29, CA-30): `run_tests.py` (regex, `summaries()`, fallos, nota de flaky, docstring), `test_run_tests.py`, `fixtures/vitest_*.txt` y `playwright_*.txt`, `plugins/stepwise/README.md:45-48`, `docs/migration-template.md:182` y `CHANGELOG.md`.
 3. **Paso 3: `/audit pr` sobre el checkout del PR** (CA-20 a CA-23, CA-29, CA-30): `skills/audit/SKILL.md` (§0.1 y §3) y `agents/code-reviewer.md`.
 4. **Paso 4: seguimiento de reviews y publicación** (CA-24 a CA-30): `skills/audit/SKILL.md` (descripción, ids, marcador, sección de seguimiento), `plugins/stepwise/README.md`, `README.md:18`, `CHANGELOG.md` y la sesión de CA-28.

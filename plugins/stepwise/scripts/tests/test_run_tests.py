@@ -5,7 +5,9 @@ root of each capture is written as ``{ROOT}``, and ``emit.py`` puts the temporar
 the frames of the capture fall inside the project the script reads. ``karma_*.txt`` are real outputs of Karma 6.4.4
 (Angular 18.2.8, CLI 18.2.9, Chrome Headless 157, Windows), from temporary specs. The ``ESC`` byte of an ANSI code is
 written as ``{ESC}`` (``karma_*.txt``, and ``pytest_color_*.txt``: ``--color=yes`` and its plain pair, from the same
-suite), and ``emit.py`` puts the byte back.
+suite), and ``emit.py`` puts the byte back. ``flutter_*.txt`` are real outputs of ``flutter test`` (Flutter 3.44.0,
+Dart 3.12.0, Windows, through a pipe: no ANSI), from temporary tests; the blank lines of their error blocks lose the
+two spaces Flutter prints, which the script strips anyway.
 
 Standard library only (``unittest``). From the root of this repository::
 
@@ -111,15 +113,29 @@ class ProjectCase(unittest.TestCase):
         lines += ["- Base branch: develop", "", "## Other", "- Tests (full): ignored"]
         (self.root / "CLAUDE.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    def variant(
+        self,
+        name: str,
+        old: str,
+        new: str
+    ) -> str:
+        """Write ``variant.txt``: the fixture ``name`` with ``old`` replaced by ``new`` (``new`` empty drops it)."""
+        text: str = (FIXTURES / name).read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        (self.root / "variant.txt").write_text(text.replace(old, new), encoding="utf-8")
+        return "variant.txt"
+
     def run_script(
         self,
         *args: str,
-        env: dict[str, str] | None = None
+        env: dict[str, str] | None = None,
+        cwd: str | None = None
     ) -> tuple[list[str], int]:
-        """Run the script in the project; return its output lines (UTF-8, at most 10) and its exit code."""
+        """Run the script in the project (or in ``cwd``, the same folder spelled another way); return its output lines
+        (UTF-8, at most 10) and its exit code."""
         result: subprocess.CompletedProcess[bytes] = subprocess.run(
             [sys.executable, str(SCRIPT), *args],
-            cwd=self.root,
+            cwd=self.root if cwd is None else cwd,
             capture_output=True,
             env=os.environ.copy() if env is None else env,
             timeout=120
@@ -306,18 +322,6 @@ class AnsiTests(ProjectCase):
 class KarmaTests(ProjectCase):
     """Karma summaries, its failures and lines that only look like them."""
 
-    def variant(
-        self,
-        name: str,
-        old: str,
-        new: str
-    ) -> str:
-        """Write ``variant.txt``: the fixture ``name`` with ``old`` replaced by ``new`` (``new`` empty drops it)."""
-        text: str = (FIXTURES / name).read_text(encoding="utf-8")
-        self.assertIn(old, text)
-        (self.root / "variant.txt").write_text(text.replace(old, new), encoding="utf-8")
-        return "variant.txt"
-
     def test_green(self) -> None:
         self.contract(full=emit("karma_ok.txt"))
         lines, code = self.run_script("full")
@@ -403,6 +407,135 @@ class KarmaTests(ProjectCase):
     def test_lookalike_lines_are_not_karma(self) -> None:
         for lookalike in ("TOTAL: 3 tests", "Grand TOTAL: 2 SUCCESS", "TOTAL: 2 SUCCESS, 0 FAILED"):
             name: str = self.variant("karma_ok.txt", "TOTAL: 2 SUCCESS", lookalike)
+            self.contract(full=emit(name))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[1], "Totals: not available (exit 0)", lookalike)
+
+
+class FlutterTests(ProjectCase):
+    """``release-2.2.0`` CA-4 to CA-7: ``flutter test`` summaries, its failures and lines that only look like them."""
+
+    FAILURE: str = ("- test/tmp_capture/tmp_fail_test.dart::tmp capture fails on purpose — "
+                    "test/tmp_capture/tmp_fail_test.dart:10: Expected: <2>")
+
+    def test_green(self) -> None:
+        """CA-4: ``+<p> ~<s>``, with the skipped test in the total and ``MM:SS`` in seconds."""
+        self.contract(full=emit("flutter_ok.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines, [
+            f"Command: {emit('flutter_ok.txt')}",
+            "Totals: 2 total, 0 failed, 0 errors, 1 skipped in 0s",
+            "Failures: none",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_minutes_and_seconds(self) -> None:
+        """CA-4: the minutes have two digits or more (``80:05`` after an hour)."""
+        for clock, seconds in (("05:17", "317s"), ("80:05", "4805s")):
+            name: str = self.variant("flutter_ok.txt", "00:00 +1 ~1: All tests passed!",
+                                     f"{clock} +1 ~1: All tests passed!")
+            self.contract(full=emit(name))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[1], f"Totals: 2 total, 0 failed, 0 errors, 1 skipped in {seconds}", clock)
+
+    def test_all_skipped(self) -> None:
+        """CA-4: ``+0 ~<s>: All tests skipped.`` is a green summary (measured in Flutter 3.44.0)."""
+        self.contract(full=emit("flutter_skip.txt"))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], ["Totals: 2 total, 0 failed, 0 errors, 2 skipped in 0s", "Failures: none"])
+        self.assertEqual(code, 0)
+
+    def test_failure(self) -> None:
+        """CA-5: ``+<p> ~<s> -<f>``, and the failing test with its file, its frame in the project and its error."""
+        self.contract(full=emit("flutter_fail.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], ["Totals: 4 total, 1 failed, 0 errors, 1 skipped in 0s", "Failures:", self.FAILURE])
+        self.assertEqual(code, 1)
+
+    def test_failure_of_a_single_file(self) -> None:
+        """CA-5: with one file, ``flutter test`` does not print its path before the test; the frame gives it."""
+        name: str = self.variant("flutter_fail.txt", "{ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails on "
+                                 "purpose [E]", "tmp capture fails on purpose [E]")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[-1], self.FAILURE)
+
+    def test_failure_without_a_frame_in_the_project(self) -> None:
+        """CA-5: frames of ``package:`` and ``dart:`` are not locations."""
+        name: str = self.variant("flutter_fail.txt", "  test\\tmp_capture\\tmp_fail_test.dart 10:7            "
+                                 "main.<fn>.<fn>\n", "")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[-1], "- test/tmp_capture/tmp_fail_test.dart::tmp capture fails on purpose — Expected: <2>")
+
+    def test_test_name_with_dart_and_colon(self) -> None:
+        """CA-5: with one file, a name holding ``.dart: `` is not read as a file unless it starts with an absolute
+        path, as ``flutter test`` prints it."""
+        for test in ("parses config.dart: empty", "parses lib/config.dart: empty"):
+            name: str = self.variant("flutter_fail.txt", "{ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails "
+                                     "on purpose [E]", f"{test} [E]")
+            self.contract(full=emit(name, 1))
+            lines, _ = self.run_script("full")
+            self.assertEqual(lines[-1], f"- test/tmp_capture/tmp_fail_test.dart::{test} — "
+                                        "test/tmp_capture/tmp_fail_test.dart:10: Expected: <2>", test)
+
+    def test_file_that_does_not_load(self) -> None:
+        """CA-6: a file that does not compile is one error, not a failed test, and the failure names it."""
+        self.contract(full=emit("flutter_load.txt", 1))
+        lines, code = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 3 total, 0 failed, 1 errors, 1 skipped in 0s",
+            "Failures:",
+            "- loading test/tmp_capture/tmp_load_test.dart — test/tmp_capture/tmp_load_test.dart:5: "
+            "Error: A value of type 'String' can't be assigned to a variable of type 'int'.",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_test_named_loading_is_a_failure(self) -> None:
+        """CA-6: with one file, a failing test whose name starts with ``loading `` is a failed test, not a file that
+        did not load."""
+        name: str = self.variant("flutter_fail.txt", "{ROOT}/test/tmp_capture/tmp_fail_test.dart: tmp capture fails on "
+                                 "purpose [E]", "loading spinner shows [E]")
+        self.contract(full=emit(name, 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 4 total, 1 failed, 0 errors, 1 skipped in 0s",
+            "Failures:",
+            "- test/tmp_capture/tmp_fail_test.dart::loading spinner shows — "
+            "test/tmp_capture/tmp_fail_test.dart:10: Expected: <2>",
+        ])
+
+    def test_two_files_that_do_not_load_in_a_row(self) -> None:
+        """CA-6: each file takes the compile error of its own block, not the one of the file before it."""
+        text: str = (FIXTURES / "flutter_load.txt").read_text(encoding="utf-8")
+        second: str = (
+            "00:00 +0 -2: loading {ROOT}/test/tmp_capture/tmp_other_test.dart [E]\n"
+            '  Failed to load "{ROOT}/test/tmp_capture/tmp_other_test.dart":\n'
+            "  Compilation failed for testPath={ROOT}/test/tmp_capture/tmp_other_test.dart: "
+            "test/tmp_capture/tmp_other_test.dart:9:3: Error: Expected ';' after this.\n"
+        )
+        passes: str = "00:00 +0 -1: {ROOT}/test/tmp_capture/tmp_ok_test.dart: tmp capture passes\n"
+        self.assertIn(passes, text)
+        text = text.replace(passes, second + passes)
+        text = text.replace("+1 ~1 -1: Some tests failed.", "+1 ~1 -2: Some tests failed.")
+        (self.root / "variant.txt").write_text(text, encoding="utf-8")
+        self.contract(full=emit("variant.txt", 1))
+        lines, _ = self.run_script("full")
+        self.assertEqual(lines[1:], [
+            "Totals: 4 total, 0 failed, 2 errors, 1 skipped in 0s",
+            "Failures:",
+            "- loading test/tmp_capture/tmp_load_test.dart — test/tmp_capture/tmp_load_test.dart:5: "
+            "Error: A value of type 'String' can't be assigned to a variable of type 'int'.",
+            "- loading test/tmp_capture/tmp_other_test.dart — test/tmp_capture/tmp_other_test.dart:9: "
+            "Error: Expected ';' after this.",
+        ])
+
+    def test_lookalike_lines_are_not_flutter(self) -> None:
+        """CA-7: a progress line, a summary without time or with a one-digit minute, and other endings."""
+        for lookalike in ("00:01 +3: tmp capture passes", "+1 ~1: All tests passed!", "+3 -1: Some tests failed.",
+                          "0:00 +1 ~1: All tests passed!", "00:00 +1 ~1: All tests passed",
+                          "00:00 +1 ~1: Some tests passed!"):
+            name: str = self.variant("flutter_ok.txt", "00:00 +1 ~1: All tests passed!", lookalike)
             self.contract(full=emit(name))
             lines, _ = self.run_script("full")
             self.assertEqual(lines[1], "Totals: not available (exit 0)", lookalike)
@@ -645,6 +778,55 @@ class ShellTests(unittest.TestCase):
     def test_never_from_path(self) -> None:
         self.assertIsNone(self.choose(PATH=os.pathsep.join([str(self.wsl.parent), str(self.git_bash.parent)])))
 
+    def test_bash_from_git_cmd(self) -> None:
+        """``release-2.2.0`` CA-2: ``<Git>\\cmd\\git.exe`` gives ``<Git>\\bin\\bash.exe``."""
+        git: Path = self.file("Git/cmd/git.exe")
+        self.assertEqual(self.choose(PATH=os.pathsep.join([str(self.wsl.parent), str(git.parent)])),
+                         str(self.git_bash))
+
+    def test_bash_from_git_mingw64(self) -> None:
+        """``release-2.2.0`` CA-2: ``<Git>\\mingw64\\bin\\git.exe`` gives ``<Git>\\bin\\bash.exe``."""
+        git: Path = self.file("Git/mingw64/bin/git.exe")
+        self.assertEqual(self.choose(PATH=str(git.parent)), str(self.git_bash))
+
+    def test_variables_win_over_git(self) -> None:
+        """``release-2.2.0`` CA-3: ``CLAUDE_CODE_GIT_BASH_PATH`` and ``SHELL`` keep their order, before ``git``."""
+        git: Path = self.file("Git/cmd/git.exe")
+        other: Path = self.file("Other/bin/bash.exe")
+        self.assertEqual(self.choose(CLAUDE_CODE_GIT_BASH_PATH=str(other), PATH=str(git.parent)), str(other))
+        self.assertEqual(self.choose(SHELL=str(other), PATH=str(git.parent)), str(other))
+
+    def test_bash_from_git_must_exist(self) -> None:
+        """``release-2.2.0`` CA-3: a ``git`` without ``bin\\bash.exe`` next to it gives no shell."""
+        git: Path = self.file("NoBash/cmd/git.exe")
+        self.assertIsNone(self.choose(PATH=str(git.parent)))
+
+    def test_bash_from_git_unknown_layout(self) -> None:
+        """``release-2.2.0`` CA-3: a ``git.exe`` outside ``cmd`` or ``mingw64\\bin`` gives no shell, even with a
+        ``bash.exe`` beside it (that would be ``bash`` from the ``PATH``)."""
+        git: Path = self.file("Git/bin/git.exe")
+        self.assertIsNone(self.choose(PATH=str(git.parent)))
+
+    def test_bash_from_git_not_in_system_folders(self) -> None:
+        """``release-2.2.0`` CA-3: the derived ``bash.exe`` goes through the same exclusions (``WindowsApps``, and
+        ``System32`` and the rest through ``_system_shell``)."""
+        apps: Path = self.file("WindowsApps/Git/cmd/git.exe")
+        self.file("WindowsApps/Git/bin/bash.exe")
+        self.assertIsNone(self.choose(PATH=str(apps.parent)))
+        git: Path = self.file("Git/cmd/git.exe")
+        original = self.module._system_shell
+        self.module._system_shell = lambda path, env: path == self.git_bash or original(path, env)
+        try:
+            self.assertIsNone(self.choose(PATH=str(git.parent)))
+        finally:
+            self.module._system_shell = original
+
+    def test_upper_drive(self) -> None:
+        """``release-2.2.0`` CA-1 on any system: only a lowercase drive letter changes."""
+        self.assertEqual(str(self.module.upper_drive(Path("c:/x/y"))), str(Path("C:/x/y")))
+        for path in (Path("C:/x"), Path("/home/x"), Path("//server/share/x"), Path("relative/x")):
+            self.assertEqual(self.module.upper_drive(path), path)
+
     def test_posix(self) -> None:
         self.assertEqual(self.module.choose_shell({"SHELL": str(self.shell)}, windows=False), str(self.shell))
         self.assertEqual(self.module.choose_shell({}, windows=False), "/bin/sh")
@@ -660,15 +842,55 @@ class WindowsShellTests(ProjectCase):
         self.assertEqual(code, 0)
         self.assertRegex("\n".join(lines[3:]), r"MINGW|MSYS")
 
-    def test_shell_not_found(self) -> None:
-        self.contract(full=f'"{PY}" touch.py')
-        env: dict[str, str] = {
+    @staticmethod
+    def without_shell_variables() -> dict[str, str]:
+        """Return the environment without ``SHELL`` and ``CLAUDE_CODE_GIT_BASH_PATH``."""
+        return {
             key: value for key, value in os.environ.items() if key.upper() not in ("SHELL", "CLAUDE_CODE_GIT_BASH_PATH")
         }
+
+    def test_shell_not_found(self) -> None:
+        """Also ``release-2.2.0`` CA-3: without the variables and without ``git`` in the ``PATH``."""
+        self.contract(full=f'"{PY}" touch.py')
+        env: dict[str, str] = self.without_shell_variables()
+        env["PATH"] = os.pathsep.join(
+            folder for folder in env.get("PATH", "").split(os.pathsep) if not (Path(folder) / "git.exe").is_file()
+        )
         lines, code = self.run_script("full", env=env)
         self.assertEqual(lines, ["shell not found"])
         self.assertEqual(code, 2)
         self.assertFalse((self.root / "ran.txt").exists())
+
+    @unittest.skipUnless(Path(load_module().git_bash(dict(os.environ)) or "missing").is_file(),
+                         "the first git.exe of the PATH is not a Git for Windows with bin\\bash.exe")
+    def test_git_bash_from_git(self) -> None:
+        """``release-2.2.0`` CA-2: without the variables, the ``bash.exe`` of the ``git`` in the ``PATH`` runs it."""
+        self.contract(full="uname -s")
+        lines, code = self.run_script("full", env=self.without_shell_variables())
+        self.assertEqual(code, 0, lines)
+        self.assertRegex("\n".join(lines[3:]), r"MINGW|MSYS")
+
+    def lowercase_root(self) -> str:
+        """Return the project root with its drive letter in lowercase (``c:\\...``)."""
+        text: str = str(self.root)
+        self.assertRegex(text, r"^[A-Za-z]:\\")
+        return text[0].lower() + text[1:]
+
+    def test_runs_with_uppercase_drive(self) -> None:
+        """``release-2.2.0`` CA-1: from ``c:\\...``, the command runs in ``C:\\...``."""
+        self.contract(full=f'"{PY}" -c "import os; print(os.getcwd())"')
+        lines, code = self.run_script("full", cwd=self.lowercase_root())
+        self.assertEqual(code, 0)
+        printed: str = lines[-1]
+        self.assertEqual(printed[0], printed[0].upper(), lines)
+        self.assertEqual(printed.lower(), str(self.root).lower())
+
+    def test_failures_relative_with_lowercase_drive(self) -> None:
+        """``release-2.2.0`` CA-1: the failures of a pytest fixture keep their paths relative to the root."""
+        self.contract(full=emit("pytest_q_fail.txt", 1))
+        expected: tuple[list[str], int] = self.run_script("full")
+        self.assertIn("- tests/test_sample.py::test_fail — tests/test_sample.py:15: assert 1 == 2", expected[0])
+        self.assertEqual(self.run_script("full", cwd=self.lowercase_root()), expected)
 
 
 class RetiredKeyTests(ProjectCase):
